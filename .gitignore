@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 
 logs/
+snapshots/
 
 node_modules/
 frontend/node_modules/
