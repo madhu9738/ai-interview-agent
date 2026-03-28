@@ -1,0 +1,7 @@
+fastapi
+groq
+livekit
+livekit-agents
+PyJWT
+python-dotenv
+uvicorn
