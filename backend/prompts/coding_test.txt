@@ -1,0 +1,12 @@
+Coding Exercise
+
+Please write a function that converts a sentence to uppercase.
+
+As you work through it, be ready to explain:
+- the approach you chose
+- how you would handle empty input
+- whether you would validate that the input is a string
+- the expected time and space complexity
+- how you would test the function with a few simple examples
+
+You do not need to optimize prematurely. Start with a clear working approach, then talk through any trade-offs or improvements you would consider.

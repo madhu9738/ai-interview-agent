@@ -1,0 +1,8 @@
+Candidate Resume Summary
+
+- 4 years of backend engineering experience
+- Built Python microservices and internal APIs
+- Worked with PostgreSQL, Redis, and AWS
+- Improved API latency and production monitoring
+- Participated in incident response and debugging
+- Collaborated with frontend and product teams

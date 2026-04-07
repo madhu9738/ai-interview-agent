@@ -5,3 +5,4 @@ livekit-agents
 PyJWT
 python-dotenv
 uvicorn
+websockets

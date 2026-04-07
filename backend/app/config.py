@@ -36,6 +36,8 @@ class AppConfig:
     vad_rms_threshold: int
     min_speech_ms: int
     end_of_turn_silence_ms: int
+    fast_sentence_pause_ms: int
+    fast_sentence_min_speech_ms: int
     max_utterance_ms: int
     min_peak_rms: int
     duplicate_transcript_window_seconds: float
@@ -45,6 +47,17 @@ class AppConfig:
     reply_trailing_silence_seconds: float
     startup_greeting: str
     startup_greeting_delay_seconds: float
+    mandatory_questions_path: Path | None
+    mandatory_questions: list[str]
+    coding_test_path: Path | None
+    coding_test_text: str
+    job_description_path: Path | None
+    job_description_text: str
+    resume_path: Path | None
+    resume_text: str
+    interview_target_min_minutes: int
+    interview_target_max_minutes: int
+    interview_type: str
     system_prompt: str
     prompt_path: Path
     config_path: Path
@@ -67,6 +80,22 @@ def _get_env(name: str, default=None):
     return value if value not in (None, "") else default
 
 
+def _read_optional_text(path: Path | None) -> str:
+    if not path or not path.exists():
+        return ""
+    return path.read_text(encoding="utf-8").strip()
+
+
+def _read_optional_lines(path: Path | None) -> list[str]:
+    if not path or not path.exists():
+        return []
+    return [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
 def load_app_config() -> AppConfig:
     config_path = _resolve_path(
         ROOT_DIR,
@@ -83,6 +112,50 @@ def load_app_config() -> AppConfig:
     tts = config_data.get("tts", {})
     timing = config_data.get("timing", {})
     conversation = config_data.get("conversation", {})
+    interview = config_data.get("interview", {})
+    
+    interview_type = _get_env("INTERVIEW_TYPE", interview.get("type", "full"))
+    target_max_default = 15 if interview_type == "coding" else 30
+
+    mandatory_questions_path_raw = _get_env(
+        "MANDATORY_QUESTIONS_PATH",
+        interview.get("mandatory_questions_path"),
+    )
+    mandatory_questions_path = (
+        _resolve_path(config_path.parent, mandatory_questions_path_raw)
+        if mandatory_questions_path_raw
+        else None
+    )
+
+    job_description_path_raw = _get_env(
+        "JOB_DESCRIPTION_PATH",
+        interview.get("job_description_path"),
+    )
+    job_description_path = (
+        _resolve_path(config_path.parent, job_description_path_raw)
+        if job_description_path_raw
+        else None
+    )
+
+    resume_path_raw = _get_env(
+        "RESUME_PATH",
+        interview.get("resume_path"),
+    )
+    resume_path = (
+        _resolve_path(config_path.parent, resume_path_raw)
+        if resume_path_raw
+        else None
+    )
+
+    coding_test_path_raw = _get_env(
+        "CODING_TEST_PATH",
+        interview.get("coding_test_path"),
+    )
+    coding_test_path = (
+        _resolve_path(config_path.parent, coding_test_path_raw)
+        if coding_test_path_raw
+        else None
+    )
 
     return AppConfig(
         livekit_url=_get_env("LIVEKIT_URL", livekit.get("url", "ws://localhost:7880")),
@@ -117,7 +190,19 @@ def load_app_config() -> AppConfig:
         vad_rms_threshold=int(_get_env("VAD_RMS_THRESHOLD", speech.get("vad_rms_threshold", 500))),
         min_speech_ms=int(_get_env("MIN_SPEECH_MS", speech.get("min_speech_ms", 600))),
         end_of_turn_silence_ms=int(
-            _get_env("END_OF_TURN_SILENCE_MS", speech.get("end_of_turn_silence_ms", 1200))
+            _get_env("END_OF_TURN_SILENCE_MS", speech.get("end_of_turn_silence_ms", 850))
+        ),
+        fast_sentence_pause_ms=int(
+            _get_env(
+                "FAST_SENTENCE_PAUSE_MS",
+                speech.get("fast_sentence_pause_ms", 450),
+            )
+        ),
+        fast_sentence_min_speech_ms=int(
+            _get_env(
+                "FAST_SENTENCE_MIN_SPEECH_MS",
+                speech.get("fast_sentence_min_speech_ms", 900),
+            )
         ),
         max_utterance_ms=int(_get_env("MAX_UTTERANCE_MS", speech.get("max_utterance_ms", 15000))),
         min_peak_rms=int(_get_env("MIN_PEAK_RMS", speech.get("min_peak_rms", 650))),
@@ -140,7 +225,7 @@ def load_app_config() -> AppConfig:
         reply_trailing_silence_seconds=float(
             _get_env(
                 "REPLY_TRAILING_SILENCE_SECONDS",
-                timing.get("reply_trailing_silence_seconds", 0.75),
+                timing.get("reply_trailing_silence_seconds", 0.18),
             )
         ),
         startup_greeting=_get_env(
@@ -156,6 +241,27 @@ def load_app_config() -> AppConfig:
                 conversation.get("startup_greeting_delay_seconds", 1.5),
             )
         ),
+        mandatory_questions_path=mandatory_questions_path,
+        mandatory_questions=_read_optional_lines(mandatory_questions_path),
+        coding_test_path=coding_test_path,
+        coding_test_text=_read_optional_text(coding_test_path),
+        job_description_path=job_description_path,
+        job_description_text=_read_optional_text(job_description_path),
+        resume_path=resume_path,
+        resume_text=_read_optional_text(resume_path),
+        interview_target_min_minutes=int(
+            _get_env(
+                "INTERVIEW_TARGET_MIN_MINUTES",
+                interview.get("target_min_minutes", target_max_default // 2),
+            )
+        ),
+        interview_target_max_minutes=int(
+            _get_env(
+                "INTERVIEW_TARGET_MAX_MINUTES",
+                interview.get("target_max_minutes", target_max_default),
+            )
+        ),
+        interview_type=interview_type,
         system_prompt=system_prompt,
         prompt_path=prompt_path,
         config_path=config_path,

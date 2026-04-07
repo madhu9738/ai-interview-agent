@@ -1,0 +1,51 @@
+{
+  "prompt_path": "../prompts/technical_interview.txt",
+  "livekit": {
+    "url": "ws://localhost:7880",
+    "room_name": "technical-interview-room",
+    "candidate_identity": "candidate1",
+    "agent_identity": "technical-interviewer"
+  },
+  "llm": {
+    "model": "openai/gpt-oss-120b"
+  },
+  "speech": {
+    "stt_model": "whisper-large-v3",
+    "stt_language": "en",
+    "vad_rms_threshold": 500,
+    "min_speech_ms": 600,
+    "end_of_turn_silence_ms": 1600,
+    "fast_sentence_pause_ms": 950,
+    "fast_sentence_min_speech_ms": 1800,
+    "max_utterance_ms": 25000,
+    "min_peak_rms": 650,
+    "duplicate_transcript_window_seconds": 12,
+    "short_acknowledgement_window_seconds": 8
+  },
+  "tts": {
+    "model_id": "sonic-3",
+    "voice_id": "f786b574-daa5-4673-aa0c-cbe3e8534c02",
+    "language": "en",
+    "sample_rate": 24000,
+    "channels": 1,
+    "cartesia_version": "2025-04-16"
+  },
+  "timing": {
+    "reply_min_seconds": 2.0,
+    "reply_seconds_per_word": 0.42,
+    "reply_trailing_silence_seconds": 0.18
+  },
+  "conversation": {
+    "startup_greeting": "Hi, good day. I'm Alex, and I'll be leading your technical interview today. Once you're ready, please start by introducing yourself.",
+    "startup_greeting_delay_seconds": 1.2
+  },
+  "interview": {
+    "type": "technical",
+    "mandatory_questions_path": "../prompts/mandatory_questions.txt",
+    "coding_test_path": "../prompts/coding_test.txt",
+    "job_description_path": "../prompts/sample_job_description.txt",
+    "resume_path": "../prompts/sample_resume.txt",
+    "target_min_minutes": 30,
+    "target_max_minutes": 45
+  }
+}

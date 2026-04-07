@@ -1,0 +1,7 @@
+Tell me about yourself and your most relevant recent experience.
+What kind of technical projects have you worked on that are closest to this role?
+Describe a technically difficult problem you solved and how you approached it.
+Tell me about a time you had to debug a production issue or a high-pressure problem.
+How do you make trade-offs between speed, quality, and maintainability?
+Walk me through how you test and validate your work before shipping.
+Describe a time you disagreed with a technical decision and how you handled it.

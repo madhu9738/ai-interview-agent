@@ -10,3 +10,12 @@ frontend/node_modules/
 frontend/build/
 
 .DS_Store
+
+# Runtime state (interview session data — not for version control)
+runtime/
+
+# Test / scratch files
+test_*.py
+output.txt
+plan_output.txt
+

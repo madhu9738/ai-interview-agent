@@ -14,7 +14,9 @@
     "stt_language": "en",
     "vad_rms_threshold": 500,
     "min_speech_ms": 600,
-    "end_of_turn_silence_ms": 1200,
+    "end_of_turn_silence_ms": 850,
+    "fast_sentence_pause_ms": 450,
+    "fast_sentence_min_speech_ms": 900,
     "max_utterance_ms": 15000,
     "min_peak_rms": 650,
     "duplicate_transcript_window_seconds": 12,
@@ -31,7 +33,7 @@
   "timing": {
     "reply_min_seconds": 2.0,
     "reply_seconds_per_word": 0.42,
-    "reply_trailing_silence_seconds": 0.75
+    "reply_trailing_silence_seconds": 0.18
   },
   "conversation": {
     "startup_greeting": "Hi, good day! I am Alex. What can we chat about today?",

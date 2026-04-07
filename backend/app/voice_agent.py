@@ -1,12 +1,9 @@
+from __future__ import annotations
+
 import asyncio
 import audioop
-import json
 import os
-import tempfile
 import time
-import urllib.error
-import urllib.request
-import wave
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,7 +13,15 @@ import jwt
 from groq import Groq
 from livekit import rtc
 
+from .conversation_support import (
+    ConversationStyle,
+    build_reply_messages,
+    infer_conversation_style,
+    normalize_spoken_reply,
+    shape_reply_for_speech,
+)
 from .config import ROOT_DIR, load_app_config
+from .speech_support import stream_speech, speech_to_text
 
 
 config = load_app_config()
@@ -57,35 +62,11 @@ def _frame_bytes(frame: rtc.AudioFrame) -> bytes:
     return bytes(data)
 
 
-def _write_wav(audio_bytes: bytes, sample_rate: int, num_channels: int) -> str:
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
-        temp_path = temp_file.name
-    with wave.open(temp_path, "wb") as wav_file:
-        wav_file.setnchannels(num_channels)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(sample_rate)
-        wav_file.writeframes(audio_bytes)
-    return temp_path
-
-
-def _speech_to_text_sync(audio_bytes: bytes, sample_rate: int, num_channels: int) -> str:
-    temp_path = _write_wav(audio_bytes, sample_rate, num_channels)
-    try:
-        with open(temp_path, "rb") as audio_file:
-            transcription = groq_client.audio.transcriptions.create(
-                file=audio_file,
-                model=config.stt_model,
-                language=config.stt_language,
-                prompt="Transcribe this as spoken English only. Do not translate.",
-            )
-        return (transcription.text or "").strip()
-    finally:
-        with suppress(FileNotFoundError):
-            os.unlink(temp_path)
-
-
-async def speech_to_text(audio_bytes: bytes, sample_rate: int, num_channels: int) -> str:
-    return await asyncio.to_thread(_speech_to_text_sync, audio_bytes, sample_rate, num_channels)
+@dataclass
+class AudioChunk:
+    pcm_bytes: bytes
+    energy: int
+    duration_ms: float
 
 
 def ask_llm_with_history(history: list[dict]) -> str:
@@ -94,6 +75,39 @@ def ask_llm_with_history(history: list[dict]) -> str:
         model=config.llm_model,
     )
     return (response.choices[0].message.content or "").strip()
+
+
+def build_initial_history() -> list[dict]:
+    history = [{"role": "system", "content": config.system_prompt}]
+
+    interview_context_parts = []
+    if config.mandatory_questions:
+        interview_context_parts.append(
+            "Mandatory questions to cover during the session:\n- "
+            + "\n- ".join(config.mandatory_questions)
+        )
+    if config.job_description_text:
+        interview_context_parts.append(
+            "Job description context:\n" + config.job_description_text
+        )
+    if config.resume_text:
+        interview_context_parts.append(
+            "Candidate resume context:\n" + config.resume_text
+        )
+
+    if interview_context_parts:
+        history.append(
+            {
+                "role": "system",
+                "content": (
+                    "Use the following interview context to guide questioning, "
+                    "follow-ups, and evaluation.\n\n"
+                    + "\n\n".join(interview_context_parts)
+                ),
+            }
+        )
+
+    return history
 
 
 def is_mostly_ascii(text: str) -> bool:
@@ -111,82 +125,11 @@ def is_short_acknowledgement(text: str) -> bool:
     return normalized in {"thank you!", "thank you?"}
 
 
-def _cartesia_request_payload(text: str) -> dict:
-    return {
-        "model_id": config.tts_model_id,
-        "transcript": text,
-        "voice": {"mode": "id", "id": config.tts_voice_id},
-        "output_format": {
-            "container": "raw",
-            "encoding": "pcm_s16le",
-            "sample_rate": config.tts_sample_rate,
-        },
-        "language": config.tts_language,
-    }
-
-
-def _synthesize_speech_sync(text: str) -> bytes:
-    if not config.tts_api_key:
-        raise RuntimeError("CARTESIA_API_KEY is missing")
-
-    request = urllib.request.Request(
-        url="https://api.cartesia.ai/tts/bytes",
-        data=json.dumps(_cartesia_request_payload(text)).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {config.tts_api_key}",
-            "Cartesia-Version": config.cartesia_version,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return response.read()
-    except urllib.error.HTTPError as exc:
-        details = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Cartesia TTS failed with HTTP {exc.code}: {details}") from exc
-
-
-async def synthesize_speech(text: str) -> bytes:
-    return await asyncio.to_thread(_synthesize_speech_sync, text)
-
-
-async def publish_pcm(audio_source: rtc.AudioSource, pcm_bytes: bytes) -> None:
-    bytes_per_sample = 2
-    chunk_samples = int(config.tts_sample_rate * 0.02)
-    chunk_size = chunk_samples * bytes_per_sample * config.tts_channels
-
-    for start in range(0, len(pcm_bytes), chunk_size):
-        chunk = pcm_bytes[start : start + chunk_size]
-        if len(chunk) < bytes_per_sample * config.tts_channels:
-            continue
-        samples_per_channel = len(chunk) // (bytes_per_sample * config.tts_channels)
-        frame = rtc.AudioFrame(
-            data=chunk,
-            sample_rate=config.tts_sample_rate,
-            num_channels=config.tts_channels,
-            samples_per_channel=samples_per_channel,
-        )
-        await audio_source.capture_frame(frame)
-        await asyncio.sleep(samples_per_channel / config.tts_sample_rate)
-
-
-async def speak_text(audio_source: rtc.AudioSource, text: str) -> None:
-    if not text:
-        return
-    print(f"🗣️ Agent reply: {text}")
-    try:
-        audio_bytes = await synthesize_speech(text)
-        print(f"🔉 Synthesized {len(audio_bytes)} bytes of audio")
-        await publish_pcm(audio_source, audio_bytes)
-    except Exception as exc:
-        print(f"❌ TTS error: {exc}")
-
-
 async def deliver_agent_message(
     audio_source: rtc.AudioSource,
     conversation_state: "ConversationState",
     text: str,
+    style: ConversationStyle | None = None,
     *,
     log_to_transcript: bool = True,
     add_to_history: bool = True,
@@ -194,22 +137,36 @@ async def deliver_agent_message(
     if not text:
         return
 
-    if add_to_history:
-        conversation_state.history.append({"role": "assistant", "content": text})
-    if log_to_transcript and conversation_state.transcript_logger:
-        conversation_state.transcript_logger.write("Agent", text)
+    spoken_text = (
+        shape_reply_for_speech(text, style)
+        if style
+        else normalize_spoken_reply(text)
+    )
 
-    estimated_duration = max(
-        config.reply_min_seconds,
-        len(text.split()) * config.reply_seconds_per_word,
-    )
+    if add_to_history:
+        conversation_state.history.append({"role": "assistant", "content": spoken_text})
+
+    print(f"🗣️ Agent reply: {spoken_text}")
+    try:
+        if style:
+            print(
+                "🎚️ TTS style "
+                f"emotion={style.tts_emotion} speed={style.tts_speed}"
+            )
+    except Exception as exc:
+        print(f"❌ TTS error: {exc}")
+        return
+
     conversation_state.last_agent_reply_at = time.time()
-    conversation_state.agent_speaking_until = (
-        conversation_state.last_agent_reply_at
-        + estimated_duration
-        + config.reply_trailing_silence_seconds
-    )
-    await speak_text(audio_source, text)
+    conversation_state.agent_speaking_until = float("inf")
+    if log_to_transcript and conversation_state.transcript_logger:
+        conversation_state.transcript_logger.write("Agent", spoken_text)
+    try:
+        await stream_speech(audio_source, spoken_text, config, style)
+    finally:
+        conversation_state.agent_speaking_until = (
+            time.time() + config.reply_trailing_silence_seconds
+        )
 
 
 @dataclass
@@ -233,13 +190,12 @@ class ConversationLogger:
 @dataclass
 class ConversationState:
     response_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    history: list[dict] = field(
-        default_factory=lambda: [{"role": "system", "content": config.system_prompt}]
-    )
+    history: list[dict] = field(default_factory=build_initial_history)
     agent_speaking_until: float = 0.0
     last_agent_reply_at: float = 0.0
     last_user_transcript: str = ""
     last_user_transcript_at: float = 0.0
+    last_user_state: str = "neutral"
     recent_user_transcripts: list[tuple[str, float]] = field(default_factory=list)
     transcript_logger: ConversationLogger | None = None
     greeted_participants: set[str] = field(default_factory=set)
@@ -256,7 +212,13 @@ async def process_utterance(
     peak_energy: int,
 ) -> None:
     try:
-        transcript = await speech_to_text(utterance, sample_rate, num_channels)
+        transcript = await speech_to_text(
+            utterance,
+            sample_rate,
+            num_channels,
+            groq_client,
+            config,
+        )
         if not transcript:
             print(f"🫥 No transcript produced for {participant_identity}")
             return
@@ -304,9 +266,16 @@ async def process_utterance(
 
         async with conversation_state.response_lock:
             print("🤖 Generating reply...")
+            style = infer_conversation_style(transcript, conversation_state.last_user_state)
+            conversation_state.last_user_state = style.user_state
+            print(
+                "🧭 Conversation style "
+                f"state={style.user_state} tone={style.tone} humor={'yes' if style.humor_allowed else 'no'}"
+            )
+            reply_messages = build_reply_messages(conversation_state.history, transcript, style)
+            reply = await asyncio.to_thread(ask_llm_with_history, reply_messages)
             conversation_state.history.append({"role": "user", "content": transcript})
-            reply = await asyncio.to_thread(ask_llm_with_history, conversation_state.history)
-            await deliver_agent_message(audio_source, conversation_state, reply)
+            await deliver_agent_message(audio_source, conversation_state, reply, style=style)
     except Exception as exc:
         print(f"❌ Utterance processing error: {exc}")
 
@@ -319,7 +288,7 @@ async def handle_audio_track(
 ) -> None:
     print(f"🎧 Listening to {participant_identity}")
     audio_stream = rtc.AudioStream(track)
-    speech_chunks = []
+    speech_chunks: list[AudioChunk] = []
     sample_rate = None
     num_channels = None
     speech_ms = 0.0
@@ -340,6 +309,7 @@ async def handle_audio_track(
                 speech_chunks.clear()
                 silence_ms = 0.0
                 speech_ms = 0.0
+                peak_energy = 0
             continue
 
         if sample_rate is None:
@@ -353,16 +323,21 @@ async def handle_audio_track(
             silence_ms = 0.0
             speech_ms += frame_ms
             peak_energy = max(peak_energy, energy)
-            speech_chunks.append(pcm_bytes)
+            speech_chunks.append(AudioChunk(pcm_bytes=pcm_bytes, energy=energy, duration_ms=frame_ms))
             continue
 
         if speaking:
-            speech_chunks.append(pcm_bytes)
+            speech_chunks.append(AudioChunk(pcm_bytes=pcm_bytes, energy=energy, duration_ms=frame_ms))
             silence_ms += frame_ms
             speech_ms += frame_ms
             peak_energy = max(peak_energy, energy)
 
         turn_finished = speaking and (
+            (
+                silence_ms >= config.fast_sentence_pause_ms
+                and speech_ms >= config.fast_sentence_min_speech_ms
+            )
+            or
             silence_ms >= config.end_of_turn_silence_ms
             or speech_ms >= config.max_utterance_ms
         )
@@ -370,19 +345,35 @@ async def handle_audio_track(
             continue
 
         speaking = False
-        utterance = b"".join(speech_chunks)
+        trimmed_chunks = list(speech_chunks)
+        trailing_silence_ms = 0.0
+        while trimmed_chunks and trimmed_chunks[-1].energy < config.vad_rms_threshold:
+            trailing_silence_ms += trimmed_chunks[-1].duration_ms
+            trimmed_chunks.pop()
+
+        utterance = b"".join(chunk.pcm_bytes for chunk in trimmed_chunks)
         speech_chunks.clear()
         silence_ms = 0.0
         current_speech_ms = speech_ms
+        effective_speech_ms = max(current_speech_ms - trailing_silence_ms, 0.0)
         speech_ms = 0.0
 
         if not utterance or sample_rate is None or num_channels is None:
+            peak_energy = 0
             continue
 
-        min_bytes = int(sample_rate * num_channels * 2 * (config.min_speech_ms / 1000))
+        min_bytes = int(
+            sample_rate * num_channels * 2 * (config.min_speech_ms / 1000)
+        )
         if len(utterance) < min_bytes:
             print("ℹ️ Ignoring very short audio segment")
+            peak_energy = 0
             continue
+
+        print(
+            "⚡ Finalized utterance "
+            f"speech={effective_speech_ms:.0f}ms silence_trimmed={trailing_silence_ms:.0f}ms"
+        )
 
         task = asyncio.create_task(
             process_utterance(
@@ -392,7 +383,7 @@ async def handle_audio_track(
                 participant_identity,
                 audio_source,
                 conversation_state,
-                current_speech_ms,
+                effective_speech_ms,
                 peak_energy,
             )
         )
