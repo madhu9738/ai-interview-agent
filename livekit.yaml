@@ -1,0 +1,17 @@
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+dev: true
+api:
+  api_key: devkey
+  api_secret: secret
+logging:
+  level: debug
+  sample: false
+room:
+  auto_create: true
+  empty_timeout: 5m
+  max_participants: 100
+  metadata: '{"platform": "ai-interview"}'
+webhooks:
+  disabled: true

@@ -1,0 +1,356 @@
+╔════════════════════════════════════════════════════════════════════════════╗
+║          AI INTERVIEW PLATFORM - AZURE VDI DEPLOYMENT PACKAGE              ║
+║                      April 8, 2026 - READY FOR AZURE!                      ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+✅ COMPLETE AZURE VDI DEPLOYMENT PACKAGE CREATED
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📦 NEW FILES FOR AZURE DEPLOYMENT (5 Files)
+
+1. AZURE_QUICK_START.md               (10 KB) ← START HERE!
+   └─ 3-step quick Azure VDI deployment guide
+
+2. AZURE_VDI_DEPLOYMENT.md            (15 KB) ← COMPREHENSIVE
+   └─ Complete Azure deployment with all options
+
+3. Dockerfile                         (695 B) ← Docker image
+   └─ Python 3.10.13 with all dependencies
+
+4. docker-compose.yml                 (2.8 KB) ← Container orchestration
+   └─ Full stack: Backend, Voice Agent, LiveKit, Frontend
+
+5. deploy-azure.sh                    (5.2 KB) ← Automated deployment
+   └─ One-command Azure VDI setup script
+
+6. livekit.yaml                       (275 B) ← LiveKit config
+   └─ WebRTC server configuration
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🎯 MY RECOMMENDATION: Docker + Docker Compose
+
+Why Docker?
+✓ No dependency conflicts on Linux
+✓ Reproducible setup every time
+✓ Easy to maintain and update
+✓ All services in isolated containers
+✓ Production-ready
+✓ Single command deployment
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🚀 QUICK AZURE VDI DEPLOYMENT - 3 STEPS (15 minutes)
+
+Step 1: SSH into Azure VDI (2 min)
+  $ ssh azureuser@your-vdi-public-ip
+  $ sudo apt update && sudo apt upgrade -y
+
+Step 2: Run Deployment Script (10 min)
+  $ git clone https://github.com/madhu9738/ai-interview-agent.git
+  $ cd ai-interview-agent
+  $ chmod +x deploy-azure.sh
+  $ ./deploy-azure.sh
+
+Step 3: Configure API Keys & Access (3 min)
+  $ nano .env   # Add your API keys
+  
+  Then open in browser:
+  http://<your-vdi-public-ip>:3000
+
+Total Time: ~15 minutes to Production!
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📊 WHAT GETS DEPLOYED
+
+Docker Containers (Auto-managed):
+  ✓ Backend API         (FastAPI + Python)    → Port 8000
+  ✓ Voice Agent         (Python)              → Background
+  ✓ LiveKit Server      (WebRTC)              → Port 7880-7881
+  ✓ Frontend            (React + Node.js)     → Port 3000
+
+All containers:
+  • Auto-restart on failure
+  • Health checks enabled
+  • Volumes for persistence
+  • Network isolation
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+⚡ OPTION COMPARISON
+
+                    Docker      Direct Install  Kubernetes
+Setup Time:         10 min      20 min          60+ min
+Complexity:         Very Easy   Medium          Complex
+Maintenance:        Easy        Hard            Hard
+Scaling:            Easy        Very Hard       Easy
+Recommended:        YES ✓       For Dev Only    Enterprise
+Azure Friendly:     Perfect     OK              Great
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🔍 STEP-BY-STEP WITH DOCKER (Detailed)
+
+1. Provision Azure VDI
+   • OS: Ubuntu 22.04 LTS
+   • Size: Standard_B2s minimum (2 cores, 4GB RAM)
+   • Disk: 20GB system + 10GB for app
+   • Public IP: Enable
+
+2. SSH to VDI
+   ssh azureuser@<public-ip>
+
+3. Update System
+   sudo apt update && sudo apt upgrade -y
+
+4. Run Deployment Script
+   git clone https://github.com/madhu9738/ai-interview-agent.git
+   cd ai-interview-agent
+   chmod +x deploy-azure.sh
+   ./deploy-azure.sh
+
+5. Configure Environment
+   nano .env
+   # Add: GROQ_API_KEY, CARTESIA_API_KEY, OPENAI_API_KEY
+
+6. Verify Deployment
+   docker-compose ps              # See all containers
+   docker-compose logs            # Check logs
+   curl http://localhost:8000     # Test backend
+   curl http://localhost:7880/info # Test LiveKit
+
+7. Configure Azure Firewall (NSG)
+   Add inbound rules for:
+   • Port 3000 (Frontend)
+   • Port 8000 (Backend)
+   • Port 7880-7881 (LiveKit)
+
+8. Access Application
+   http://<your-public-ip>:3000
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🔒 AZURE NSG FIREWALL SETUP
+
+Required Rules:
+
+1. Frontend Access
+   Protocol: TCP
+   Port: 3000
+   Source: Your IP or *
+   Priority: 100
+
+2. Backend API Access
+   Protocol: TCP
+   Port: 8000
+   Source: Your IP or *
+   Priority: 110
+
+3. LiveKit WebRTC
+   Protocol: TCP/UDP
+   Port: 7880-7881
+   Source: Your IP or *
+   Priority: 120
+
+Commands:
+az network nsg rule create --resource-group YourGroup --nsg-name YourNSG \
+  --name AllowFrontend --priority 100 --direction Inbound --protocol Tcp \
+  --destination-port-ranges 3000 --access Allow
+
+az network nsg rule create --resource-group YourGroup --nsg-name YourNSG \
+  --name AllowBackend --priority 110 --direction Inbound --protocol Tcp \
+  --destination-port-ranges 8000 --access Allow
+
+az network nsg rule create --resource-group YourGroup --nsg-name YourNSG \
+  --name AllowLiveKit --priority 120 --direction Inbound --protocol Tcp \
+  --destination-port-ranges 7880-7881 --access Allow
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📋 RECOMMENDED AZURE VDI SIZING
+
+Development/Testing:
+  • Standard_B2s: 2 cores, 4GB RAM, $30-50/month
+  • Good for: Dev, Testing, POC
+
+Production (Small):
+  • Standard_D2s: 2 cores, 8GB RAM, $100-150/month
+  • Good for: Single deployment, 10-50 concurrent users
+
+Production (Medium):
+  • Standard_D4s: 4 cores, 16GB RAM, $200-300/month
+  • Good for: High load, 50-200 concurrent users
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🔄 COMMON OPERATIONS
+
+View Status:
+  docker-compose ps
+
+View Logs:
+  docker-compose logs -f              # All services
+  docker-compose logs -f backend      # Specific service
+
+Stop Services:
+  docker-compose down
+
+Restart Services:
+  docker-compose restart
+
+Restart Specific Service:
+  docker-compose restart backend
+
+Update Code:
+  git pull
+  docker-compose up -d --build
+
+Check Resource Usage:
+  docker stats
+
+Clean Up (Free Disk Space):
+  docker system prune -a
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+⚠️  IMPORTANT NOTES
+
+1. API Keys Required
+   • GROQ_API_KEY - For Groq LLM
+   • CARTESIA_API_KEY - For Cartesia TTS
+   • OPENAI_API_KEY - Optional (for OpenAI models)
+
+2. .env File Security
+   • Never commit .env to Git
+   • Keep it safe and secure
+   • Share only with authorized team members
+
+3. Azure NSG Firewall
+   • Must open ports 3000, 8000, 7880-7881
+   • Restrict source IPs if possible
+   • Monitor and log access
+
+4. Docker Permissions
+   • Add user to docker group: sudo usermod -aG docker $USER
+   • Log out and back in: newgrp docker
+
+5. Disk Space
+   • Monitor disk usage: df -h
+   • Clean Docker if running low: docker system prune -a
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🆘 TROUBLESHOOTING
+
+Problem: "Permission denied" with Docker
+Solution:
+  sudo usermod -aG docker $USER
+  newgrp docker
+
+Problem: Port 3000/8000 already in use
+Solution:
+  Change port in docker-compose.yml
+  OR stop conflicting service
+  docker ps | grep 3000
+  docker stop <container-id>
+
+Problem: Cannot access frontend
+Solution:
+  1. Check container running: docker-compose ps
+  2. Check NSG allows port 3000
+  3. Use public IP not localhost
+  4. Check logs: docker-compose logs frontend
+
+Problem: API keys not working
+Solution:
+  1. Verify .env has keys: cat .env | grep API
+  2. Restart backend: docker-compose restart backend
+  3. Check logs: docker-compose logs backend
+
+Problem: Out of disk space
+Solution:
+  df -h                          # Check usage
+  docker system prune -a         # Clean Docker
+  OR expand disk in Azure portal
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📚 DOCUMENTATION FILES
+
+Quick Start (This is Best):
+  • AZURE_QUICK_START.md - 3 steps to deploy
+
+Full Documentation:
+  • AZURE_VDI_DEPLOYMENT.md - Complete guide with all options
+  • SETUP_COMPLETE.md - General setup guide
+  • VERSION_MANAGEMENT.md - Version tracking
+
+Docker Files:
+  • Dockerfile - Docker image definition
+  • docker-compose.yml - Container orchestration
+  • livekit.yaml - LiveKit configuration
+  • deploy-azure.sh - Automated deployment script
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+✅ VERIFICATION CHECKLIST
+
+After Deployment:
+  ☐ Azure VDI provisioned
+  ☐ SSH access working
+  ☐ Docker installed and running
+  ☐ Repository cloned
+  ☐ deploy-azure.sh executed successfully
+  ☐ .env configured with API keys
+  ☐ All containers running: docker-compose ps
+  ☐ Frontend accessible: http://your-ip:3000
+  ☐ Backend API responding: http://your-ip:8000/docs
+  ☐ LiveKit responding: http://your-ip:7880/info
+  ☐ Azure NSG rules configured for ports 3000, 8000, 7880
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🎯 DEPLOYMENT PATHS
+
+Path 1: Quick Docker Deployment (RECOMMENDED)
+  Time: 15 minutes
+  Command: ./deploy-azure.sh
+
+Path 2: Manual Docker Deployment
+  Time: 30 minutes
+  Steps: Follow AZURE_VDI_DEPLOYMENT.md
+
+Path 3: Direct Linux Install (If Docker Not Allowed)
+  Time: 30 minutes
+  Steps: Follow SETUP_COMPLETE.md
+
+Path 4: Kubernetes (For Enterprise)
+  Time: 60+ minutes
+  See: AZURE_VDI_DEPLOYMENT.md → Kubernetes section
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🎉 YOU'RE READY TO DEPLOY!
+
+Recommendation: Use Docker + deploy-azure.sh
+
+Quick Start:
+  1. Read: AZURE_QUICK_START.md (2 min)
+  2. Run: ./deploy-azure.sh (10 min)
+  3. Configure: nano .env (1 min)
+  4. Access: http://your-vdi-ip:3000 (1 min)
+
+Total Time to Production: 15 minutes
+
+Questions?
+  • Quick answers: AZURE_QUICK_START.md
+  • Detailed help: AZURE_VDI_DEPLOYMENT.md
+  • General setup: SETUP_COMPLETE.md
+
+Status: ✅ Ready for Azure VDI Deployment
+Generated: April 8, 2026
+Recommended Approach: Docker Compose (Easiest & Best)
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

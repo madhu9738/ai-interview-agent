@@ -1,0 +1,113 @@
+version: '3.8'
+
+services:
+  # Python Backend
+  backend:
+    build: .
+    container_name: ai-interview-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - LIVEKIT_URL=ws://livekit:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - CARTESIA_API_KEY=${CARTESIA_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - AGENT_CONFIG_PATH=backend/config/agent.json
+    volumes:
+      - .:/app
+      - ./runtime:/app/runtime
+      - ./logs:/app/logs
+    depends_on:
+      - livekit
+    networks:
+      - ai-network
+    restart: unless-stopped
+    command: uvicorn backend.app.token_server:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/docs"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Voice Agent
+  voice-agent:
+    build: .
+    container_name: ai-interview-voice-agent
+    environment:
+      - LIVEKIT_URL=ws://livekit:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - CARTESIA_API_KEY=${CARTESIA_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - AGENT_CONFIG_PATH=backend/config/agent.json
+    volumes:
+      - .:/app
+      - ./runtime:/app/runtime
+      - ./logs:/app/logs
+    depends_on:
+      - livekit
+      - backend
+    networks:
+      - ai-network
+    restart: unless-stopped
+    command: python -m backend.app.voice_agent
+
+  # LiveKit Server
+  livekit:
+    image: livekit/livekit-server:1.10.0
+    container_name: livekit-server
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml
+      - ./runtime/livekit:/data
+    networks:
+      - ai-network
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml --dev
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7880/info"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Node.js Frontend
+  frontend:
+    image: node:25.2.1-alpine
+    container_name: ai-interview-frontend
+    working_dir: /app/frontend
+    ports:
+      - "3000:3000"
+    volumes:
+      - .:/app
+    environment:
+      - REACT_APP_LIVEKIT_URL=ws://localhost:7880
+      - REACT_APP_API_URL=http://localhost:8000
+      - NODE_ENV=production
+    depends_on:
+      - backend
+    networks:
+      - ai-network
+    restart: unless-stopped
+    command: sh -c "npm install && npm start"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+networks:
+  ai-network:
+    driver: bridge
+
+volumes:
+  runtime:
+    driver: local
