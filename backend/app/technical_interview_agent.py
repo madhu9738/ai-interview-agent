@@ -37,8 +37,10 @@ from .interview_support import (
     STAGE_TECHNICAL,
     build_interview_orchestration_message,
     candidate_has_continuation_intent,
+    candidate_is_asking_for_clarification,
     candidate_wants_to_stop,
     choose_next_interview_plan,
+    looks_like_question,
     redirect_question_for_current_thread,
     extract_overlap_topics,
     extract_resume_only_topics,
@@ -60,6 +62,8 @@ CONVERSATION_LOG_DIR = ROOT_DIR / "logs" / "conversations"
 TECHNICAL_AGENT_QUEUE_DIR = ROOT_DIR / "runtime" / "technical_agent_commands"
 TECHNICAL_INTERVIEW_STATE_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_interview_state.json"
 TECHNICAL_INTERVIEW_TEST_MODE_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_interview_test_mode.json"
+DYNAMIC_CODING_PROMPT_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_dynamic_coding_prompt.json"
+CODING_MUTED_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_coding_muted.json"
 SHORT_ACKNOWLEDGEMENTS = {"thank you", "thank you."}
 CONTINUATION_HOLD_SECONDS = 2.4
 LONG_ANSWER_SPEECH_MS = 3600
@@ -160,6 +164,14 @@ def merge_candidate_transcript(previous: str, current: str) -> str:
 
 
 def build_initial_history() -> list[dict]:
+    if DYNAMIC_CODING_PROMPT_PATH.exists():
+        try:
+            cached_data = json.loads(DYNAMIC_CODING_PROMPT_PATH.read_text(encoding="utf-8"))
+            if "problem_statement" in cached_data:
+                config.coding_test_text = cached_data["problem_statement"]
+        except Exception:
+            pass
+
     history = [{"role": "system", "content": config.system_prompt}]
 
     context_parts = []
@@ -198,7 +210,7 @@ def compact_history_for_turn(history: list[dict]) -> list[dict]:
 
 async def deliver_agent_message(
     audio_source: rtc.AudioSource,
-    conversation_state: "ConversationState",
+    conversation_state: "TechnicalInterviewConversationState",
     text: str,
     style: ConversationStyle | None = None,
     *,
@@ -922,6 +934,7 @@ async def flush_pending_candidate_transcript(
 
     async with conversation_state.response_lock:
         update_interview_state(
+            config,
             conversation_state.interview_state,
             transcript,
             config.mandatory_questions,
@@ -985,6 +998,17 @@ async def flush_pending_candidate_transcript(
             f"mandatory={len(conversation_state.interview_state.mandatory_questions_asked)}/"
             f"{len(config.mandatory_questions)}"
         )
+
+        # ── File-based mute guard: candidate clicked "Start Coding" — agent stays silent
+        #    unless the candidate is asking a clarifying question.
+        #    Mute is lifted automatically when Submit is clicked (mute file is deleted).
+        if (
+            CODING_MUTED_PATH.exists()
+            and not candidate_is_asking_for_clarification(transcript)
+            and not looks_like_question(transcript)
+        ):
+            conversation_state.history.append({"role": "user", "content": transcript})
+            return
 
         llm_started_at = time.perf_counter()
         reply = await asyncio.to_thread(ask_llm_with_history, reply_messages)

@@ -568,10 +568,21 @@ def _has_pending_mandatory(interview_state: InterviewState, mandatory_questions:
     return bool(next_mandatory_question(interview_state, mandatory_questions))
 
 
-def _coding_candidate_completed(transcript: str) -> bool:
+def _coding_candidate_completed(config, interview_state: InterviewState, transcript: str) -> bool:
     normalized = transcript.strip().lower()
     if any(phrase in normalized for phrase in CODING_COMPLETION_PATTERNS):
         return True
+
+    # Auto-detect Submit click: only count the file if it was written AFTER the session started
+    from pathlib import Path
+    root_dir = Path(__file__).resolve().parents[2]
+    eval_path = root_dir / "runtime" / f"{config.interview_type}_coding_evaluation.json"
+    if eval_path.exists():
+        file_mtime = eval_path.stat().st_mtime
+        # Only treat as a new submission if file is newer than the interview start time
+        if file_mtime > interview_state.started_at:
+            return True
+
     return (
         "complexity" in normalized
         and any(token in normalized for token in ("o(", "big o", "time", "space"))
@@ -579,6 +590,7 @@ def _coding_candidate_completed(transcript: str) -> bool:
 
 
 def update_interview_state(
+    config,
     interview_state: InterviewState,
     transcript: str,
     mandatory_questions: list[str],
@@ -621,7 +633,7 @@ def update_interview_state(
 
     if interview_state.stage in {STAGE_CODING_INTRO, STAGE_CODING_ACTIVE} and interview_state.coding_test_started:
         interview_state.coding_turns += 1
-        if _coding_candidate_completed(transcript) or interview_state.coding_turns >= 3:
+        if _coding_candidate_completed(config, interview_state, transcript):
             interview_state.coding_test_completed = True
 
 
@@ -1085,43 +1097,41 @@ def choose_next_interview_plan(config, interview_state: InterviewState, transcri
         return InterviewPlan(
             stage=STAGE_CODING_ACTIVE,
             question_kind=QUESTION_KIND_CODING,
-            objective="let the candidate work through the coding problem and explain their approach",
-            target_question="Take your time with the coding exercise. When you're ready, talk me through your approach at a high level.",
+            objective="let the candidate settle into the coding problem and explain next steps",
+            target_question="Take your time reading the problem. When you're ready to start coding, click the Start Coding button and I'll go on mute. I'll only respond if you ask me something. Once you're done, click Submit and we'll discuss your solution.",
             question_id="coding_active_prompt",
             target_topic="coding_test",
-            notes=["Do not dive deep immediately; let the candidate settle into the coding round."],
+            notes=["Tell the candidate about Start/Submit buttons. Speak normally here."],
         )
 
     if interview_state.stage == STAGE_CODING_ACTIVE and not interview_state.coding_test_completed:
         return InterviewPlan(
             stage=STAGE_CODING_ACTIVE,
             question_kind=QUESTION_KIND_CODING,
-            objective="continue the coding discussion at a high level while the candidate works through the solution",
-            target_question=(
-                "At a high level, how are you thinking about the solution and the main edge cases?"
-            ),
+            objective="continue the coding discussion; mute is controlled by file flag not by this plan",
+            target_question="How are you approaching the problem so far? Feel free to think out loud.",
             question_id="coding_test_follow_up",
             target_topic="coding_test",
-            notes=["Keep the coding conversation supportive and high-level rather than overly detailed."],
+            notes=["Mute is file-based. This plan is only reached if mute is NOT active."],
         )
 
     if interview_state.stage in {STAGE_CODING_ACTIVE, STAGE_CODING_INTRO} and interview_state.coding_test_completed:
         return InterviewPlan(
             stage=STAGE_CODING_REVIEW,
             question_kind=QUESTION_KIND_FOLLOW_UP,
-            objective="review the coding solution at a high level and check the candidate's reasoning",
-            target_question="Good, thanks for walking through that. At a high level, what trade-off did you make in your solution, and why?",
+            objective="ask the candidate to explain their submitted code",
+            target_question="I see you have submitted your answer. To start, could you please explain the code you've written?",
             question_id="coding_review",
             target_topic="coding_test",
-            notes=["Keep the review high-level and avoid turning it into a deep interrogation."],
+            notes=["Ask them to explain their code first before diving into optimizations."],
         )
 
     if interview_state.stage == STAGE_CODING_REVIEW and not interview_state.post_coding_followup_completed:
         return InterviewPlan(
             stage=STAGE_POST_CODING,
             question_kind=QUESTION_KIND_FOLLOW_UP,
-            objective="transition out of coding and back into discussion with one light follow-up",
-            target_question="Before we move back, how would you validate that solution in practice?",
+            objective="ask a logical follow-up question based on their answer, without making it overly complex",
+            target_question="That makes sense. As a quick logical follow-up, how would you validate that this solution handles unexpected edge cases appropriately?",
             question_id="post_coding_followup",
             target_topic="coding_test",
             notes=["Use one light post-coding follow-up, then return to the broader interview."],
@@ -1295,10 +1305,12 @@ def build_interview_orchestration_message(
         "- Ask one clear question at a time in a calm, human way.",
         "- Briefly acknowledge useful context, then move to the next purposeful question.",
         "- Test credibility through specifics, ownership, trade-offs, chronology, and outcomes.",
-        "- Never answer technical questions on the candidate's behalf.",
         "- Do not handle unrelated requests, hiring decisions, logistics, or company FAQs in-session.",
         "- If the candidate is vague, narrow to one concrete example instead of changing topics.",
     ]
+
+    if not plan.should_ask_question:
+        guidance.append("- DO NOT ask any follow-up or probing questions yet. Listen quietly, answer any clarifying questions the candidate asks, and wait for them to submit their code.")
 
     if plan.should_clarify_only:
         guidance.append("- Reframe the last question clearly without giving away the answer.")

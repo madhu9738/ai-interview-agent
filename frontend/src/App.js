@@ -173,6 +173,9 @@ function App() {
   const [codingFollowUps, setCodingFollowUps] = useState([]);
   const [codingDiscussionDraft, setCodingDiscussionDraft] = useState("");
   const [codingError, setCodingError] = useState("");
+  const [showExpectedOutput, setShowExpectedOutput] = useState(false);
+  const [codingMuted, setCodingMuted] = useState(false);   // true = agent is muted (Start clicked)
+  const [codingSubmitted, setCodingSubmitted] = useState(false); // true = Submit clicked
   const [isEvaluatingCode, setIsEvaluatingCode] = useState(false);
   const [isSendingDiscussion, setIsSendingDiscussion] = useState(false);
   const [codingRoundStarted, setCodingRoundStarted] = useState(false);
@@ -1082,6 +1085,15 @@ function App() {
     });
   }
 
+  async function startCoding() {
+    try {
+      await fetch(`${TOKEN_SERVER_URL}/interview/coding-start`, { method: "POST" });
+    } catch (e) {
+      console.warn("Could not write mute flag:", e);
+    }
+    setCodingMuted(true);
+  }
+
   async function evaluateCode() {
     setIsEvaluatingCode(true);
     setCodingError("");
@@ -1109,6 +1121,8 @@ function App() {
       setCodingEvaluation(data.evaluation || "");
       setCodingFollowUps(data.follow_up_questions || []);
       setCodingDiscussionDraft(data.discussion_message || "");
+      setCodingSubmitted(true);
+      setCodingMuted(false); // unmute = agent can now ask for explanation
     } catch (evaluationError) {
       console.error("Code evaluation failed:", evaluationError);
       setCodingError(
@@ -1435,16 +1449,42 @@ function App() {
                     <h2>Code Workspace</h2>
                     <p>Write or paste your solution here.</p>
                   </div>
-                  <div className="coding-actions">
-                    <select className="language-select" value={codingLanguage} onChange={(e) => setCodingLanguage(e.target.value)}>
-                      <option value="python">Python</option>
-                      <option value="javascript">JavaScript</option>
-                      <option value="java">Java</option>
-                      <option value="go">Go</option>
-                    </select>
-                    <button className="primary-button" onClick={evaluateCode} disabled={isEvaluatingCode || !codingCode.trim()}>
-                      {isEvaluatingCode ? "Evaluating..." : "Evaluate Code"}
-                    </button>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "flex-end" }}>
+                    {/* Mute status badge */}
+                    {codingMuted && !codingSubmitted && (
+                      <span style={{ fontSize: "0.72rem", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", borderRadius: "12px", padding: "2px 10px", fontWeight: 600 }}>
+                        🔇 Agent muted — coding in progress
+                      </span>
+                    )}
+                    {codingSubmitted && (
+                      <span style={{ fontSize: "0.72rem", background: "#d1fae5", color: "#065f46", border: "1px solid #6ee7b7", borderRadius: "12px", padding: "2px 10px", fontWeight: 600 }}>
+                        ✅ Submitted — Agent is reviewing
+                      </span>
+                    )}
+                    <div className="coding-actions">
+                      <select className="language-select" value={codingLanguage} onChange={(e) => setCodingLanguage(e.target.value)}>
+                        <option value="python">Python</option>
+                        <option value="javascript">JavaScript</option>
+                        <option value="java">Java</option>
+                        <option value="go">Go</option>
+                      </select>
+                      {/* Start button — visible until clicked */}
+                      {!codingMuted && !codingSubmitted && (
+                        <button
+                          className="secondary-button"
+                          onClick={startCoding}
+                          style={{ background: "#1d4ed8", color: "#fff", border: "none" }}
+                        >
+                          ▶ Start Coding
+                        </button>
+                      )}
+                      {/* Submit — only visible after Start is clicked */}
+                      {codingMuted && !codingSubmitted && (
+                        <button className="primary-button" onClick={evaluateCode} disabled={isEvaluatingCode || !codingCode.trim()}>
+                          {isEvaluatingCode ? "Submitting..." : "Submit"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <textarea
@@ -1458,16 +1498,88 @@ function App() {
                 {codingError ? <p className="error-text" style={{ margin: "8px 0 0" }}>Error: {codingError}</p> : null}
               </article>
 
-              <article className="coding-panel prompt-panel">
-                <div className="coding-header">
-                  <div>
-                    <h2>Problem Statement</h2>
-                    <p>Read carefully and talk through your approach as you code.</p>
+              <article className="coding-panel prompt-panel" style={{ display: "flex", flexDirection: "column" }}>
+                <div style={{ display: "flex", flexDirection: "row", flex: 1, minHeight: 0 }}>
+                  <div style={{ flex: 1, display: "flex", flexDirection: "column", borderRight: "1px solid #e1e8f0", minWidth: 0 }}>
+                    <div className="coding-header">
+                      <div>
+                        <h2>Problem Statement</h2>
+                        <p>Read carefully and talk through your approach as you code.</p>
+                      </div>
+                      <span className="coding-chip">{codingLanguage}</span>
+                    </div>
+
+                    <div className="coding-prompt-box" style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column" }}>
+                      <div style={{ flex: 1 }}>
+                        {codingPrompt || "The coding problem will appear here once the session loads."}
+                      </div>
+                      
+                      {codingExpectedOutput && (
+                        <div style={{ marginTop: "15px", borderTop: "1px solid var(--border-color)", paddingTop: "15px" }}>
+                          <button 
+                            className="secondary-button" 
+                            onClick={() => setShowExpectedOutput(!showExpectedOutput)}
+                            style={{ padding: "6px 12px", fontSize: "0.85rem" }}
+                          >
+                            {showExpectedOutput ? "Hide Answer" : "Show Answer"}
+                          </button>
+                          {showExpectedOutput && (
+                            <div style={{ marginTop: "10px", padding: "12px", background: "var(--surface-color)", border: "1px solid var(--border-color)", borderRadius: "6px", fontFamily: "monospace" }}>
+                              <strong>Expected Answer / Output:</strong>
+                              <pre style={{ margin: "5px 0 0", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                {codingExpectedOutput}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <span className="coding-chip">{codingLanguage}</span>
-                </div>
-                <div className="coding-prompt-box" style={{ flex: 1, overflowY: "auto" }}>
-                  {codingPrompt || "The coding problem will appear here once the session loads."}
+
+                  <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+                    <div className="coding-header">
+                      <div>
+                        <h2>Live Transcript</h2>
+                        <p>Real-time coding discussion</p>
+                      </div>
+                    </div>
+                    <div className="conversation-body" style={{ flex: 1, padding: "16px", overflowY: "auto", background: "transparent" }}>
+                      {transcriptEntries.length ? (
+                        <>
+                          {transcriptEntries.slice(-16).map((entry, index) => (
+                            <div
+                              key={`code-transcript-${entry.timestamp}-${index}`}
+                              className={`message ${entry.speaker === "Agent" ? "agent" : "candidate"}`}
+                              style={{ maxWidth: "100%", marginBottom: "8px" }}
+                            >
+                              <div className="message-meta" style={{ fontSize: "0.68rem" }}>
+                                <span>{entry.speaker}</span>
+                                <span>{entry.timestamp}</span>
+                              </div>
+                              <div className="message-bubble" style={{ fontSize: "0.9rem" }}>{entry.message}</div>
+                            </div>
+                          ))}
+                          {agentThinking ? (
+                            <div className="message agent pending" style={{ maxWidth: "100%" }}>
+                              <div className="message-meta" style={{ fontSize: "0.68rem" }}>
+                                <span>{AGENT_TILE_TITLE}</span>
+                                <span>Thinking</span>
+                              </div>
+                              <div className="message-bubble thinking-bubble">
+                                <span className="thinking-dot" />
+                                <span className="thinking-dot" />
+                                <span className="thinking-dot" />
+                              </div>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : (
+                        <div className="empty-state compact">
+                          Start the coding interview to begin the technical conversation.
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
                 {codingEvaluation ? (
                   <div className="evaluation-body" style={{ marginTop: "10px" }}>

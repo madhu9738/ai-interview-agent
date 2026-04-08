@@ -36,7 +36,7 @@
     "reply_trailing_silence_seconds": 0.18
   },
   "conversation": {
-    "startup_greeting": "Hi, I'm Alex. Welcome to the coding portion of your interview. Please let me know when you're ready to begin the coding exercise.",
+    "startup_greeting": "Hi, I'm Alex. Welcome to the coding portion of your interview. This is a coding test and you have the window to answer the question, do not move to other windows or change the screen. I would request you to be on the same page. Please let me know when you're ready to begin the coding exercise.",
     "startup_greeting_delay_seconds": 1.2
   },
   "interview": {

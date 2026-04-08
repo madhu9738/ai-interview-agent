@@ -23,6 +23,8 @@ TECHNICAL_INTERVIEW_TEST_MODE_PATH = ROOT_DIR / "runtime" / f"{config.interview_
 PROCTORING_EVENTS_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_proctoring_events.json"
 PROCTORING_STATE_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_proctoring_state.json"
 CODING_EVALUATION_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_coding_evaluation.json"
+DYNAMIC_CODING_PROMPT_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_dynamic_coding_prompt.json"
+CODING_MUTED_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_coding_muted.json"
 TECHNICAL_INTERVIEW_STAGE_ORDER = [
     "opening",
     "background",
@@ -344,8 +346,8 @@ def _proctoring_prompt_for_event(event_type: str) -> str:
         "candidate_missing": "Take your time. I can't see you clearly at the moment, so please come back on screen and then we can continue.",
         "multiple_faces": "Just a quick note: I'm seeing more than one person on screen right now. Please make sure only you remain in view, and then we'll continue.",
         "phone_detected": "A quick reminder before we continue: please keep phones away during the interview so we can stay focused on the discussion.",
-        "tab_hidden": "No problem. When you're ready, please come back to the interview window so we can stay in sync.",
-        "window_blur": "Let's stay with the interview for a moment. Once you're back here, we can continue.",
+        "tab_hidden": "I see that you have moved to a different window for the coding interview. We should be on the same page." if config.interview_type == "coding" else "No problem. When you're ready, please come back to the interview window so we can stay in sync.",
+        "window_blur": "I see that you have moved to a different window for the coding interview. We should be on the same page." if config.interview_type == "coding" else "Let's stay with the interview for a moment. Once you're back here, we can continue.",
         "looking_away": "Take a second if you need it. When you're ready, let's stay focused on the interview and continue from there.",
     }
     return prompts.get(event_type, "")
@@ -406,14 +408,80 @@ def create_proctoring_event(payload: ProctoringEventRequest):
 
 @app.get("/interview/coding")
 def get_coding_prompt():
+    prompt_text = config.coding_test_text
+    expected_output = "..."
+    
+    if DYNAMIC_CODING_PROMPT_PATH.exists():
+        try:
+            cached_data = json.loads(DYNAMIC_CODING_PROMPT_PATH.read_text(encoding="utf-8"))
+            prompt_text = cached_data.get("problem_statement", prompt_text)
+            expected_output = cached_data.get("expected_solution_code", expected_output)
+            return {
+                "enabled": bool(config.coding_test_text),
+                "prompt": prompt_text,
+                "language": "python",
+                "default_test_input": "...",
+                "default_expected_output": expected_output,
+                "config_path": str(config.config_path),
+            }
+        except Exception:
+            pass
+
+    if groq_client and getattr(config, "resume_text", ""):
+        try:
+            response = groq_client.chat.completions.create(
+                messages=[
+                    {
+                        "role": "system", 
+                        "content": "You are a senior technical interviewer. Create a brief coding interview problem loosely inspired by the candidate's core skills explicitly found in the resume. Keep the problem simple, centered on a core programming concept (e.g. arrays, strings, standard logic). Output ONLY valid JSON containing two keys: 'problem_statement' (string) and 'expected_solution_code' (string containing the preferred complete python code approach). Do not wrap the JSON in Markdown formatting."
+                    },
+                    {"role": "user", "content": f"Candidate Resume:\n{config.resume_text}"}
+                ],
+                model=config.llm_model,
+                response_format={"type": "json_object"}
+            )
+            raw_content = response.choices[0].message.content.strip()
+            if raw_content.startswith("```json"):
+                raw_content = raw_content[7:].strip()
+            if raw_content.endswith("```"):
+                raw_content = raw_content[:-3].strip()
+            data = json.loads(raw_content)
+            prompt_text = data.get("problem_statement", prompt_text)
+            expected_output = data.get("expected_solution_code", expected_output)
+            
+            # Write out to cache so Agent process uses identical prompt
+            DYNAMIC_CODING_PROMPT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            DYNAMIC_CODING_PROMPT_PATH.write_text(json.dumps({
+                "problem_statement": prompt_text,
+                "expected_solution_code": expected_output
+            }), encoding="utf-8")
+        except Exception as e:
+            print(f"Error parsing dynamic coding prompt JSON: {e}")
+
     return {
         "enabled": bool(config.coding_test_text),
-        "prompt": config.coding_test_text,
+        "prompt": prompt_text,
         "language": "python",
-        "default_test_input": "sentence = 'hello world'",
-        "default_expected_output": "'HELLO WORLD'",
+        "default_test_input": "...",
+        "default_expected_output": expected_output,
         "config_path": str(config.config_path),
     }
+
+
+@app.on_event("startup")
+def precalculate_coding_prompt():
+    # Clear stale mute flag from previous session
+    if CODING_MUTED_PATH.exists():
+        CODING_MUTED_PATH.unlink(missing_ok=True)
+    get_coding_prompt()
+
+
+@app.post("/interview/coding-start")
+def coding_start():
+    """Called when candidate clicks Start Coding — mutes the agent."""
+    CODING_MUTED_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CODING_MUTED_PATH.write_text(json.dumps({"muted_at": time.time()}), encoding="utf-8")
+    return {"ok": True, "muted": True}
 
 
 @app.post("/interview/evaluate-code")
@@ -431,16 +499,21 @@ def evaluate_code(payload: CodeEvaluationRequest):
         }
 
     coding_prompt = config.coding_test_text or "General coding interview problem."
+    if DYNAMIC_CODING_PROMPT_PATH.exists():
+        try:
+            cached_data = json.loads(DYNAMIC_CODING_PROMPT_PATH.read_text(encoding="utf-8"))
+            coding_prompt = cached_data.get("problem_statement", coding_prompt)
+        except Exception:
+            pass
     messages = [
         {
             "role": "system",
             "content": (
                 "You are a senior technical interviewer reviewing a candidate's coding exercise.\n"
-                "Evaluate the solution carefully and conservatively.\n"
-                "Do not hallucinate runtime behavior you cannot infer from the code.\n"
-                "Provide concise, structured feedback with these sections:\n"
-                "Summary:\nStrengths:\nConcerns:\nFollow-up questions:\nRecommendation:\n"
-                "Focus on correctness, clarity, edge cases, complexity, and communication."
+                "Evaluate the solution carefully and conservatively. Do not hallucinate runtime behavior.\n"
+                "Provide a flowing, story-like narrative explaining the preferred coding approach and evaluating the candidate's code. "
+                "Do NOT use an interrogation style or rigid structured sections (like 'Summary:', 'Strengths:', etc.). "
+                "Focus on correctness, clarity, edge cases, complexity, and communication naturally within your narrative."
             ),
         },
         {
@@ -513,6 +586,8 @@ def evaluate_code(payload: CodeEvaluationRequest):
     }
     CODING_EVALUATION_PATH.parent.mkdir(parents=True, exist_ok=True)
     CODING_EVALUATION_PATH.write_text(json.dumps(coding_payload, indent=2), encoding="utf-8")
+    # Clear mute flag — agent can now speak again for code review
+    CODING_MUTED_PATH.unlink(missing_ok=True)
     return {
         "ok": True,
         "evaluation": evaluation,

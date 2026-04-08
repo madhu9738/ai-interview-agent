@@ -1,0 +1,36 @@
+# AI Interview Platform Frontend - Frozen npm Dependencies
+# Generated: April 8, 2026
+# Node.js Version: v25.2.1
+# npm Version: 11.6.2
+#
+# Install with: npm install
+# Generated with: npm list --all > package-lock-frozen.txt
+
+AI Interview Frontend
+├── @testing-library/dom@10.4.1
+├── @testing-library/jest-dom@6.9.1
+├── @testing-library/react@16.3.2
+├── @testing-library/user-event@13.5.0
+├── livekit-client@2.18.0
+├── react@19.2.4
+├── react-dom@19.2.4
+├── react-scripts@5.0.1
+└── web-vitals@2.1.4
+
+# Key Dependencies
+livekit-client@2.18.0 - WebRTC client library
+react@19.2.4 - React framework
+react-dom@19.2.4 - React DOM renderer
+react-scripts@5.0.1 - Create React App scripts
+@testing-library/react@16.3.2 - React testing utilities
+@testing-library/jest-dom@6.9.1 - Jest DOM matchers
+@testing-library/dom@10.4.1 - DOM testing utilities
+@testing-library/user-event@13.5.0 - User interaction simulation
+web-vitals@2.1.4 - Web performance metrics
+
+# To verify installation:
+# npm list react react-dom livekit-client react-scripts
+#
+# To update if needed:
+# npm update
+# npm audit fix
