@@ -1,0 +1,7 @@
+Walk me through your approach to this problem before you start coding.
+What edge cases are you thinking about before you write your solution?
+How would you handle an empty input list?
+What is the time complexity of your approach and why?
+What is the space complexity of your solution?
+Could you solve this more efficiently, and what trade-off would that involve?
+How would you write a test for this function to verify it handles the given example correctly?
