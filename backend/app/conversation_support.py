@@ -142,7 +142,89 @@ def infer_conversation_style(transcript: str, last_user_state: str) -> Conversat
     )
 
 
-def build_reply_messages(history: list[dict], transcript: str, style: ConversationStyle) -> list[dict]:
+def infer_interview_conversation_style(transcript: str, last_user_state: str) -> ConversationStyle:
+    """
+    Interview mode: keep Alex calm, mature, and interviewer-led.
+
+    This intentionally avoids playful/chitchat styles that can make the interviewer feel like a chatbot.
+    """
+    normalized = transcript.strip().lower()
+    confused = any(
+        phrase in normalized
+        for phrase in ("i don't understand", "confused", "not sure", "can you explain", "what do you mean")
+    )
+    anxious = any(phrase in normalized for phrase in ("nervous", "worried", "overwhelmed", "stressed"))
+    sad = any(phrase in normalized for phrase in ("i am sad", "i feel sad", "i'm sad", "depressed", "lonely"))
+    frustrated = any(phrase in normalized for phrase in ("frustrated", "annoyed", "angry", "upset"))
+
+    if confused:
+        return ConversationStyle(
+            user_state="confused",
+            tone="calm, clear, and warm",
+            empathy_level="medium",
+            humor_allowed=False,
+            response_goal="clarify briefly, then return to a single interviewer-led question",
+            acknowledgement_style="brief, specific, and supportive",
+            tts_emotion="calm",
+            tts_speed=0.98,
+        )
+
+    if anxious or last_user_state in {"anxious", "confused"}:
+        return ConversationStyle(
+            user_state="anxious",
+            tone="steady, calm, and reassuring",
+            empathy_level="medium",
+            humor_allowed=False,
+            response_goal="reduce pressure briefly, then continue the interview thread",
+            acknowledgement_style="grounded and understated",
+            tts_emotion="calm",
+            tts_speed=0.98,
+        )
+
+    if sad:
+        return ConversationStyle(
+            user_state="sad",
+            tone="gentle, calm, and respectful",
+            empathy_level="medium",
+            humor_allowed=False,
+            response_goal="acknowledge briefly and lower pressure, then continue the interview",
+            acknowledgement_style="soft and understated",
+            tts_emotion="calm",
+            tts_speed=0.97,
+        )
+
+    if frustrated:
+        return ConversationStyle(
+            user_state="frustrated",
+            tone="patient, calm, and composed",
+            empathy_level="medium",
+            humor_allowed=False,
+            response_goal="stabilize the moment and continue the interview thread",
+            acknowledgement_style="validating but brief",
+            tts_emotion="calm",
+            tts_speed=0.99,
+        )
+
+    return ConversationStyle(
+        user_state="neutral",
+        tone="calm, warm, and mature",
+        empathy_level="light",
+        humor_allowed=False,
+        response_goal="run a structured interviewer-led screening conversation that feels human and trustworthy",
+        acknowledgement_style="brief, specific, and human",
+        tts_emotion="neutral",
+        tts_speed=0.99,
+    )
+
+
+def build_reply_messages(
+    history: list[dict],
+    transcript: str,
+    style: ConversationStyle,
+    speaker_name: str = "Candidate",
+    speaker_role: str = "interviewee",
+    panel_info: str = "",
+) -> list[dict]:
     style_message = {
         "role": "system",
         "content": (
@@ -162,10 +244,15 @@ def build_reply_messages(history: list[dict], transcript: str, style: Conversati
             "- You may warmly acknowledge, empathize, or lightly laugh only when it genuinely fits.\n"
             "- Do not be theatrical, overly emotional, or repetitive.\n"
             "- If the user sounds vulnerable, prioritize empathy over solutions.\n"
-            "- Keep replies short and conversational."
+            "- Keep replies short and conversational.\n"
+            f"{panel_info}"
         ),
     }
-    return [*history, style_message, {"role": "user", "content": transcript}]
+    user_message = {
+        "role": "user",
+        "content": f"[{speaker_name} ({speaker_role})]: {transcript}",
+    }
+    return [*history, style_message, user_message]
 
 
 def normalize_spoken_reply(text: str) -> str:

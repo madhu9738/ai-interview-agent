@@ -8,14 +8,10 @@ from pathlib import Path
 from groq import Groq
 
 from .config import ROOT_DIR, load_app_config
+from .interview_session_support import is_valid_session_id, load_manifest, resolve_runtime_paths
 
 config = load_app_config()
 
-
-CONVERSATION_DIR = ROOT_DIR / "logs" / "conversations"
-TECHNICAL_INTERVIEW_STATE_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_interview_state.json"
-PROCTORING_EVENTS_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_proctoring_events.json"
-CODING_EVALUATION_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_coding_evaluation.json"
 EVALUATION_REPORT_DIR = ROOT_DIR / "runtime" / "evaluation_reports"
 EVALUATION_PROMPT_PATH = ROOT_DIR / "backend" / "prompts" / "evaluation_agent.txt"
 
@@ -39,11 +35,11 @@ def _read_json(path: Path, default):
         return default
 
 
-def _latest_conversation_file() -> Path | None:
-    if not CONVERSATION_DIR.exists():
+def _latest_conversation_file(conversation_dir: Path) -> Path | None:
+    if not conversation_dir.exists():
         return None
     files = sorted(
-        CONVERSATION_DIR.glob("conversation-*.log"),
+        conversation_dir.glob("conversation-*.log"),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
@@ -81,8 +77,19 @@ def summarize_session_signals(
     coding_evaluation: dict,
 ) -> dict:
     candidate_turns = [entry for entry in transcript_entries if entry.get("speaker") == "Candidate"]
+    hr_turns = [entry for entry in transcript_entries if entry.get("speaker") == "HR"]
+    evaluator_turns = [entry for entry in transcript_entries if entry.get("speaker") == "Technical evaluator"]
+    panel_turns = [
+        entry
+        for entry in transcript_entries
+        if entry.get("speaker") not in {"Candidate", "HR", "Technical evaluator", "Agent", "System"}
+    ]
     agent_turns = [entry for entry in transcript_entries if entry.get("speaker") == "Agent"]
     system_turns = [entry for entry in transcript_entries if entry.get("speaker") == "System"]
+    speaker_turn_counts: dict[str, int] = {}
+    for entry in transcript_entries:
+        speaker = str(entry.get("speaker") or "Unknown")
+        speaker_turn_counts[speaker] = speaker_turn_counts.get(speaker, 0) + 1
 
     proctoring_by_type: dict[str, int] = {}
     severity_by_level: dict[str, int] = {}
@@ -98,8 +105,12 @@ def summarize_session_signals(
 
     return {
         "candidate_turn_count": len(candidate_turns),
+        "hr_turn_count": len(hr_turns),
+        "technical_evaluator_turn_count": len(evaluator_turns),
+        "panel_turn_count": len(panel_turns),
         "agent_turn_count": len(agent_turns),
         "system_turn_count": len(system_turns),
+        "speaker_turn_counts": speaker_turn_counts,
         "current_stage": interview_status.get("current_stage", ""),
         "upcoming_stage": interview_status.get("upcoming_stage", ""),
         "coding_round_started": bool(interview_status.get("coding_round_started")),
@@ -117,12 +128,16 @@ def summarize_session_signals(
     }
 
 
-def load_session_artifacts() -> SessionArtifacts:
-    config = load_app_config()
-    transcript_path = _latest_conversation_file()
+def load_session_artifacts(session_id: str | None = None) -> SessionArtifacts:
+    cfg = load_app_config()
+    sid = (session_id or "").strip() or None
+    if sid and (not is_valid_session_id(sid) or not load_manifest(sid)):
+        sid = None
+    rp = resolve_runtime_paths(sid, cfg.interview_type)
+    transcript_path = _latest_conversation_file(rp.conversation_dir)
     transcript_entries = _read_conversation_entries(transcript_path)
     interview_status = _read_json(
-        TECHNICAL_INTERVIEW_STATE_PATH,
+        rp.interview_state,
         {
             "current_stage": "",
             "upcoming_stage": "",
@@ -130,14 +145,14 @@ def load_session_artifacts() -> SessionArtifacts:
             "coding_completed": False,
             "coding_review_completed": False,
             "mandatory_covered": 0,
-            "mandatory_total": len(config.mandatory_questions),
-            "mandatory_questions": config.mandatory_questions,
+            "mandatory_total": len(cfg.mandatory_questions),
+            "mandatory_questions": cfg.mandatory_questions,
             "behavioral_completed": False,
             "candidate_turns": 0,
         },
     )
-    proctoring_events = _read_json(PROCTORING_EVENTS_PATH, [])
-    coding_evaluation = _read_json(CODING_EVALUATION_PATH, {})
+    proctoring_events = _read_json(rp.proctoring_events, [])
+    coding_evaluation = _read_json(rp.coding_evaluation, {})
     signal_summary = summarize_session_signals(
         transcript_entries,
         interview_status,
@@ -171,12 +186,12 @@ def _extract_json_object(raw_text: str) -> dict:
     return {}
 
 
-def generate_evaluation_report() -> dict:
+def generate_evaluation_report(session_id: str | None = None) -> dict:
     config = load_app_config()
     if not config.llm_provider_api_key:
         raise RuntimeError("LLM provider API key is not configured.")
 
-    artifacts = load_session_artifacts()
+    artifacts = load_session_artifacts(session_id)
     prompt_text = EVALUATION_PROMPT_PATH.read_text(encoding="utf-8").strip()
     groq_client = Groq(api_key=config.llm_provider_api_key)
 

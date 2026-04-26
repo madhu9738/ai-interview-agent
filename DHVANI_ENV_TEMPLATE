@@ -1,0 +1,130 @@
+"""
+Dhvani Configuration Template
+Copy this to your .env file and fill in your API keys
+"""
+
+# =====================================================
+# REQUIRED: LLM Provider (Groq)
+# =====================================================
+# Get from: https://console.groq.com/keys
+GROQ_API_KEY=your_groq_api_key_here
+LLM_MODEL=mixtral-8x7b-32768
+LLM_PROVIDER=groq
+
+# =====================================================
+# REQUIRED: LiveKit Configuration
+# =====================================================
+# Get from: https://cloud.livekit.io/projects
+LIVEKIT_URL=ws://your_livekit_server_url:7880
+LIVEKIT_API_KEY=your_livekit_api_key
+LIVEKIT_API_SECRET=your_livekit_api_secret
+ROOM_NAME=dhvani-demo-room
+AGENT_IDENTITY=dhvani-agent
+CANDIDATE_IDENTITY=user-participant
+
+# =====================================================
+# REQUIRED: Speech Services
+# =====================================================
+# For Speech-to-Text (STT)
+STT_PROVIDER=groq
+STT_MODEL=whisper-large-v3
+STT_LANGUAGE=en
+
+# For Text-to-Speech (TTS)
+# Get from: https://cartesia.ai
+TTS_API_KEY=your_cartesia_api_key
+TTS_PROVIDER=cartesia
+TTS_MODEL_ID=sonic_multilingual
+TTS_VOICE_ID=248b4534-7680-4e34-9c94-00a88e23ffd5
+TTS_LANGUAGE=en
+TTS_SAMPLE_RATE=24000
+TTS_CHANNELS=1
+
+# =====================================================
+# OPTIONAL: Frontend Configuration
+# =====================================================
+REACT_APP_API_BASE_URL=http://localhost:8000
+REACT_APP_WS_BASE_URL=ws://localhost:8000
+REACT_APP_ENV=development
+
+# =====================================================
+# OPTIONAL: External Service APIs (For Production)
+# =====================================================
+# Google Maps API - for real routing
+GOOGLE_MAPS_API_KEY=optional_google_maps_key
+
+# Weather API - for real weather data
+WEATHER_API_KEY=optional_weather_api_key
+WEATHER_API_PROVIDER=openweathermap
+
+# Toll System API - for real toll integration
+TOLL_SYSTEM_API_KEY=optional_toll_api_key
+TOLL_SYSTEM_URL=optional_toll_system_url
+
+# Restaurant API - for real restaurant data
+RESTAURANT_API_KEY=optional_restaurant_api_key
+RESTAURANT_API_PROVIDER=zomato  # or yelp, google_places
+
+# =====================================================
+# OPTIONAL: Dhvani Configuration
+# =====================================================
+# Journey settings
+DHVANI_ORIGIN=Chennai
+DHVANI_DEFAULT_PASSENGERS=4
+DHVANI_VEHICLE_TYPE=EV
+
+# Voice settings
+DHVANI_VOICE_GENDER=neutral
+DHVANI_VOICE_SPEED=1.0
+DHVANI_VOICE_PITCH=1.0
+
+# Demo settings
+DHVANI_DEMO_SPEED_MULTIPLIER=10.0  # Run demo 10x faster
+DHVANI_DEMO_AUTO_RESPONSES=true    # Auto-fill user responses
+
+# =====================================================
+# OPTIONAL: Logging & Analytics
+# =====================================================
+LOG_LEVEL=INFO
+LOG_FILE=logs/dhvani.log
+ENABLE_ANALYTICS=false
+ANALYTICS_PROVIDER=mixpanel
+
+# =====================================================
+# OPTIONAL: Database (If Using Persistence)
+# =====================================================
+DATABASE_URL=sqlite:///./dhvani.db
+# For production: DATABASE_URL=postgresql://user:password@localhost/dhvani
+
+# =====================================================
+# OPTIONAL: Security
+# =====================================================
+SECRET_KEY=your_super_secret_key_for_jwt
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=30
+
+# =====================================================
+# OPTIONAL: Email/Notifications
+# =====================================================
+SMTP_SERVER=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your_email@gmail.com
+SMTP_PASSWORD=your_app_password
+NOTIFICATION_EMAIL=admin@example.com
+
+# =====================================================
+# OPTIONAL: Development Settings
+# =====================================================
+DEBUG=false
+DEVELOPMENT=false
+CORS_ORIGINS=["http://localhost:3000", "http://localhost:8000"]
+
+# =====================================================
+# DEPLOYMENT: Production Settings
+# =====================================================
+# Uncomment for production deployment
+# DEBUG=false
+# DEVELOPMENT=false
+# CORS_ORIGINS=["https://yourdomain.com"]
+# DATABASE_URL=postgresql://prod_user:prod_pass@prod_host/dhvani
+# LIVEKIT_URL=wss://your_production_livekit_server

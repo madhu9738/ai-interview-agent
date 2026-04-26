@@ -18,7 +18,7 @@ from backend.app.interview_support import (
 
 
 def run_case(name: str, state: InterviewState, transcript: str, config) -> None:
-    update_interview_state(state, transcript, config.mandatory_questions)
+    update_interview_state(config, state, transcript, config.mandatory_questions)
     plan = choose_next_interview_plan(config, state, transcript)
     print(f"\n[{name}]")
     print(f"candidate: {transcript}")
@@ -78,7 +78,7 @@ def main() -> None:
     )
 
     vague_state = replace(base_state)
-    update_interview_state(vague_state, "I worked on many things and all.", config.mandatory_questions)
+    update_interview_state(config, vague_state, "I worked on many things and all.", config.mandatory_questions)
     run_case(
         "repeated_vague_answer",
         vague_state,

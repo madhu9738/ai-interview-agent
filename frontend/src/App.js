@@ -11,9 +11,11 @@ let TOKEN_SERVER_URL =
   process.env.REACT_APP_TOKEN_SERVER_URL || "http://localhost:8000";
 const AGENT_MODE = process.env.REACT_APP_AGENT_MODE || "general";
 const AGENT_DISPLAY_NAME = process.env.REACT_APP_AGENT_NAME || "Alex";
-const IS_TECHNICAL_MODE = AGENT_MODE === "technical";
-const PAGE_TITLE = IS_TECHNICAL_MODE ? "Technical Interview Agent" : "Voice Agent";
-const PAGE_SUBTITLE = IS_TECHNICAL_MODE
+const IS_TECHNICAL_MODE = AGENT_MODE === "technical" || AGENT_MODE === "coding";
+const PAGE_TITLE = AGENT_MODE === "coding" ? "Coding Interview Agent" : IS_TECHNICAL_MODE ? "Technical Interview Agent" : "Voice Agent";
+const PAGE_SUBTITLE = AGENT_MODE === "coding"
+  ? "Live coding environment and technical discussion with AI."
+  : IS_TECHNICAL_MODE
   ? "Structured interviewer-led technical interview with live transcript."
   : "Simple call view with transcript and room for video later.";
 const START_BUTTON_LABEL = IS_TECHNICAL_MODE ? "Start Interview" : "Start Conversation";
@@ -115,6 +117,7 @@ function extractCandidateName(entries) {
   return "Candidate";
 }
 
+
 function loadMediaPipeVisionBundle() {
   if (window.vision?.FilesetResolver) {
     return Promise.resolve(window.vision);
@@ -145,6 +148,9 @@ function loadMediaPipeVisionBundle() {
 }
 
 function App() {
+  const [userName, setUserName] = useState("");
+  const [userRole, setUserRole] = useState("candidate");
+  const [participants, setParticipants] = useState([]);
   const [connected, setConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [error, setError] = useState("");
@@ -554,6 +560,7 @@ function App() {
     let isCancelled = false;
 
     async function fetchTranscript() {
+      if (activeView === VIEW_WELCOME) return;
       try {
         const res = await fetch(`${TOKEN_SERVER_URL}/conversation/latest`);
         if (!res.ok) {
@@ -575,7 +582,7 @@ function App() {
         const latestEntry = currentSessionEntries[currentSessionEntries.length - 1];
         const codingTriggered = currentSessionEntries.some(
           (entry) =>
-            entry.speaker === "Agent" &&
+            (entry.speaker === "Agent" || entry.speaker === AGENT_DISPLAY_NAME) &&
             CODING_TRIGGER_KEYWORDS.some((keyword) =>
               (entry.message || "").toLowerCase().includes(keyword)
             )
@@ -605,7 +612,7 @@ function App() {
       isCancelled = true;
       clearInterval(intervalId);
     };
-  }, []);
+  }, [activeView]);
 
   useEffect(() => {
     if (!IS_TECHNICAL_MODE) {
@@ -864,7 +871,7 @@ function App() {
     }
   }
 
-  async function startCandidate() {
+  async function startCandidate(modeStr = selectedMode) {
     abandonConnectionRef.current = false;  // reset on each new attempt
     setIsConnecting(true);
     setError("");
@@ -873,7 +880,11 @@ function App() {
     let nextRoom = null;
 
     try {
-      const res = await fetch(`${TOKEN_SERVER_URL}/get-token`);
+      const params = new URLSearchParams({
+        display_name: userName || "Visitor",
+        participant_kind: userRole,
+      });
+      const res = await fetch(`${TOKEN_SERVER_URL}/get-token?${params.toString()}`);
       if (!res.ok) {
         throw new Error(`Token request failed with ${res.status}`);
       }
@@ -883,22 +894,47 @@ function App() {
       const data = await res.json();
       nextRoom = new Room();
 
-      nextRoom.on(RoomEvent.ParticipantConnected, () => {
-        setRemoteParticipantCount(nextRoom.remoteParticipants.size);
+      const updateParticipants = () => {
+        const parts = Array.from(nextRoom.remoteParticipants.values()).map(p => {
+          let meta = {};
+          try { meta = JSON.parse(p.metadata || "{}"); } catch(e) {}
+          return {
+            identity: p.identity,
+            name: meta.label || p.identity,
+            role: meta.participant_kind || "guest",
+            isSpeaking: p.isSpeaking,
+          };
+        });
+        setParticipants(parts);
+        setRemoteParticipantCount(parts.length);
+      };
+
+      nextRoom.on(RoomEvent.ParticipantConnected, (p) => {
+        console.log("Participant connected:", p.identity);
+        updateParticipants();
         setStatus(
           nextRoom.remoteParticipants.size
-            ? `Voice session live. ${AGENT_DISPLAY_NAME} is preparing a greeting (${nextRoom.remoteParticipants.size} remote participant(s))`
-            : `Voice session live. Waiting for ${AGENT_DISPLAY_NAME} to join...`
+            ? `Voice session live. Members in room: ${nextRoom.remoteParticipants.size + 1}`
+            : `Voice session live. Waiting for ${AGENT_DISPLAY_NAME}...`
         );
       });
 
-      nextRoom.on(RoomEvent.ParticipantDisconnected, () => {
-        setRemoteParticipantCount(nextRoom.remoteParticipants.size);
+      nextRoom.on(RoomEvent.ParticipantDisconnected, (p) => {
+        console.log("Participant disconnected:", p.identity);
+        updateParticipants();
         setStatus(
           nextRoom.remoteParticipants.size
-            ? `Voice session live. ${AGENT_TILE_TITLE} channel available (${nextRoom.remoteParticipants.size} remote participant(s))`
-            : `Voice session live. Waiting for ${AGENT_DISPLAY_NAME} to join...`
+            ? `Voice session live. Members in room: ${nextRoom.remoteParticipants.size + 1}`
+            : `Voice session live. Waiting for ${AGENT_DISPLAY_NAME}...`
         );
+      });
+
+      nextRoom.on(RoomEvent.ParticipantMetadataChanged, () => {
+        updateParticipants();
+      });
+
+      nextRoom.on(RoomEvent.IsSpeakingChanged, () => {
+        updateParticipants();
       });
 
       nextRoom.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
@@ -982,7 +1018,7 @@ function App() {
 
       // Record how many transcript entries already exist on the server so we only show NEW ones
       try {
-        const tRes = await fetch(`${TOKEN_SERVER_URL}/transcript`);
+        const tRes = await fetch(`${TOKEN_SERVER_URL}/conversation/latest`);
         if (tRes.ok) {
           const tData = await tRes.json();
           sessionTranscriptOffsetRef.current = (tData.entries || []).length;
@@ -994,8 +1030,8 @@ function App() {
       }
       setTranscriptEntries([]); // clear any old entries immediately
 
-      // Use the mode the user selected on the welcome screen — no server round-trip needed
-      setActiveView(selectedMode === "coding" ? VIEW_CODING : VIEW_INTERVIEW);
+      // Use the mode directly passed from the button
+      setActiveView(modeStr === "coding" ? VIEW_CODING : VIEW_INTERVIEW);
       setCandidateListening(true);
       setAgentThinking(false);
       setRemoteParticipantCount(nextRoom.remoteParticipants.size);
@@ -1226,68 +1262,147 @@ function App() {
   return (
     <div className="app-shell">
         {activeView === VIEW_WELCOME ? (
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
-                <div style={{ background: "#ffffff", padding: "48px 64px", borderRadius: "24px", boxShadow: "0 24px 64px rgba(0,0,0,0.08)", textAlign: "center", border: "1px solid #dce4f0", maxWidth: "600px" }}>
-                    <h1 style={{ fontSize: "2.4rem", color: "#1e3148", marginBottom: "16px", fontWeight: "700" }}>Welcome to your AI Interview</h1>
-                    <p style={{ fontSize: "1.1rem", color: "#6c7d92", marginBottom: "40px", lineHeight: "1.6" }}>
-                        Click below when you are ready to begin. Your camera and microphone will be securely connected.
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "20px" }}>
+                <div style={{ background: "#ffffff", padding: "48px", borderRadius: "32px", boxShadow: "0 32px 80px rgba(0,0,0,0.1)", textAlign: "center", border: "1px solid #e2e8f0", maxWidth: "540px", width: "100%" }}>
+                    <div className="talent-ai-logo" style={{ marginBottom: "24px", justifyContent: "center" }}>
+                        <span className="talent-ai-mark" style={{ width: "48px", height: "48px", fontSize: "1.5rem" }}>T</span>
+                        <strong className="talent-ai-wordmark" style={{ fontSize: "1.8rem" }}>Talent.AI</strong>
+                    </div>
+                    
+                    <h1 style={{ fontSize: "2rem", color: "#0f172a", marginBottom: "12px", fontWeight: "700" }}>Join the Interview Room</h1>
+                    <p style={{ fontSize: "1rem", color: "#64748b", marginBottom: "32px", lineHeight: "1.5" }}>
+                        Please enter your details to join the secure voice session with Alex.
                     </p>
-                    <div style={{ display: "flex", gap: "16px", justifyContent: "center" }}>
+
+                    <div style={{ textAlign: "left", marginBottom: "32px" }}>
+                        <div style={{ marginBottom: "20px" }}>
+                            <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", color: "#475569", marginBottom: "8px" }}>Full Name</label>
+                            <input 
+                                type="text"
+                                placeholder="e.g. John Doe"
+                                value={userName}
+                                onChange={(e) => setUserName(e.target.value)}
+                                style={{ width: "100%", padding: "12px 16px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "1rem", outline: "none", transition: "border-color 0.2s" }}
+                                onFocus={(e) => e.target.style.borderColor = "#3b82f6"}
+                                onBlur={(e) => e.target.style.borderColor = "#cbd5e1"}
+                            />
+                        </div>
+
+                        <div style={{ marginBottom: "20px" }}>
+                            <label style={{ display: "block", fontSize: "0.85rem", fontWeight: "600", color: "#475569", marginBottom: "8px" }}>Your Role</label>
+                            <select 
+                                value={userRole}
+                                onChange={(e) => setUserRole(e.target.value)}
+                                style={{ width: "100%", padding: "12px 16px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "1rem", outline: "none", background: "white" }}
+                            >
+                                <option value="candidate">Candidate</option>
+                                <option value="hr">HR Representative</option>
+                                <option value="evaluator">Technical Lead</option>
+                                <option value="panel">Manager / Panel Member</option>
+                                <option value="observer">Observer (View Only)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div style={{ display: "flex", flexDirection: "row", gap: "12px" }}>
                         <button 
                             className="primary-button" 
-                            style={{ fontSize: "1.05rem", padding: "16px 32px", borderRadius: "999px" }}
+                            style={{ flex: 1, fontSize: "1.05rem", padding: "14px", borderRadius: "14px", fontWeight: "600" }}
                             onClick={() => {
+                                if (!userName.trim()) {
+                                    setError("Please enter your name to continue.");
+                                    return;
+                                }
                                 TOKEN_SERVER_URL = "http://localhost:8000";
                                 setSelectedMode("technical");
-                                setActiveView(VIEW_INTERVIEW);
+                                startCandidate("technical");
                             }}
                             disabled={isConnecting}
                         >
-                            Take Technical Interview
+                            {isConnecting ? "Connecting..." : "Join Technical Interview"}
                         </button>
                         <button 
                             className="secondary-button" 
-                            style={{ fontSize: "1.05rem", padding: "16px 32px", borderRadius: "999px", background: "#f0f4fa", borderColor: "#c0d0e6" }}
+                            style={{ flex: 1, fontSize: "1.05rem", padding: "14px", borderRadius: "14px", fontWeight: "600", background: "#f8fafc" }}
                             onClick={() => {
+                                if (!userName.trim()) {
+                                    setError("Please enter your name to continue.");
+                                    return;
+                                }
                                 TOKEN_SERVER_URL = "http://localhost:8001";
                                 setSelectedMode("coding");
-                                setActiveView(VIEW_CODING);
+                                startCandidate("coding");
                             }}
                             disabled={isConnecting}
                         >
-                            Take Coding Interview
+                            {isConnecting ? "Connecting..." : "Join Coding Interview"}
                         </button>
                     </div>
-                    {error && <p className="error-text" style={{ marginTop: "24px" }}>Error: {error}</p>}
+                    <p style={{ fontSize: "0.8rem", color: "#94a3b8", marginTop: "12px" }}>
+                        By joining, you agree to our terms of conduct and privacy policy.
+                    </p>
+                    {error && <p className="error-text" style={{ marginTop: "20px", color: "#ef4444" }}>{error}</p>}
                 </div>
             </div>
         ) : (
         <main className="console">
-        <section className="topbar">
-          <div className="brand-block">
-          {!connected && (
-            <button
-              onClick={() => setActiveView(VIEW_WELCOME)}
-              style={{
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                gap: "6px",
-                color: "#617086",
-                fontSize: "0.88rem",
-                fontWeight: 500,
-                padding: "4px 0",
-                marginBottom: "4px",
-              }}
-            >
-              ← Back
-            </button>
+          {(connected || transcriptEntries.length > 0) && (
+            <div className="participants-sidebar">
+              <div className="sidebar-header">
+                <h2>Participants</h2>
+                <span className="count-badge">{(participants?.length || 0) + 1}</span>
+              </div>
+              <div className="participants-list">
+                <div className="participant-item self">
+                  <div className="avatar-small">You</div>
+                  <div className="participant-info">
+                    <div className="p-name">{userName || "Visitor"} (You)</div>
+                    <div className="p-role">{userRole}</div>
+                  </div>
+                  {candidateSpeaking && <span className="speaking-indicator" />}
+                </div>
+                {participants.map(p => (
+                  <div key={p.identity} className="participant-item">
+                     <div className={`avatar-small ${p.role === 'agent' ? 'agent' : ''}`}>
+                        {p.name.substring(0, 2).toUpperCase()}
+                     </div>
+                     <div className="participant-info">
+                        <div className="p-name">{p.name}</div>
+                        <div className="p-role">{p.role}</div>
+                     </div>
+                     {p.isSpeaking && <span className="speaking-indicator" />}
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
-            <h1>{PAGE_TITLE}</h1>
-            <p>{PAGE_SUBTITLE}</p>
-          </div>
+          
+          <div className="main-content">
+            <section className="topbar">
+              <div className="brand-block">
+              {!connected && (
+                <button
+                  onClick={() => setActiveView(VIEW_WELCOME)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    color: "#617086",
+                    fontSize: "0.88rem",
+                    fontWeight: 500,
+                    padding: "4px 0",
+                    marginBottom: "4px",
+                  }}
+                >
+                  ← Back
+                </button>
+              )}
+                <h1>{PAGE_TITLE}</h1>
+                <p>{PAGE_SUBTITLE}</p>
+              </div>
           <div className="status-badges">
             <span className={`status-chip ${connected ? "live" : ""}`}>
               Time Consumed: {elapsedClock}
@@ -1546,17 +1661,16 @@ function App() {
                     <div className="conversation-body" style={{ flex: 1, padding: "16px", overflowY: "auto", background: "transparent" }}>
                       {transcriptEntries.length ? (
                         <>
-                          {transcriptEntries.slice(-16).map((entry, index) => (
+                          {transcriptEntries.map((entry, index) => (
                             <div
-                              key={`code-transcript-${entry.timestamp}-${index}`}
-                              className={`message ${entry.speaker === "Agent" ? "agent" : "candidate"}`}
-                              style={{ maxWidth: "100%", marginBottom: "8px" }}
+                              key={`transcript-${entry.timestamp}-${index}`}
+                              className={`message ${entry.speaker === AGENT_DISPLAY_NAME ? "agent" : "candidate"}`}
                             >
-                              <div className="message-meta" style={{ fontSize: "0.68rem" }}>
+                              <div className="message-meta">
                                 <span>{entry.speaker}</span>
                                 <span>{entry.timestamp}</span>
                               </div>
-                              <div className="message-bubble" style={{ fontSize: "0.9rem" }}>{entry.message}</div>
+                              <div className="message-bubble">{entry.message}</div>
                             </div>
                           ))}
                           {agentThinking ? (
@@ -1787,6 +1901,34 @@ function App() {
           </section>
         ) : (
           <section className={`call-layout ${IS_TECHNICAL_MODE ? "technical-call-layout" : ""}`}>
+            <div className="participants-sidebar">
+              <div className="sidebar-header">
+                <h2>Participants</h2>
+                <span className="count-badge">{participants.length + 1}</span>
+              </div>
+              <div className="participants-list">
+                <div className="participant-item self">
+                  <div className="avatar-small">You</div>
+                  <div className="participant-info">
+                    <div className="p-name">{userName || "Visitor"} (You)</div>
+                    <div className="p-role">{userRole}</div>
+                  </div>
+                  {candidateSpeaking && <span className="speaking-indicator" />}
+                </div>
+                {participants.map(p => (
+                  <div key={p.identity} className="participant-item">
+                     <div className={`avatar-small ${p.role === 'agent' ? 'agent' : ''}`}>
+                        {p.name.substring(0, 2).toUpperCase()}
+                     </div>
+                     <div className="participant-info">
+                        <div className="p-name">{p.name}</div>
+                        <div className="p-role">{p.role}</div>
+                     </div>
+                     {p.isSpeaking && <span className="speaking-indicator" />}
+                  </div>
+                ))}
+              </div>
+            </div>
             <div className="stage-column">
               <article className={`stage-card agent ${(agentSpeaking || agentThinking) ? "active-speaker" : ""}`}>
                 <div className="stage-header">
@@ -1956,7 +2098,8 @@ function App() {
           </section>
         )}
         <div ref={audioContainerRef} className="hidden-audio" />
-      </main>
+            </div> {/* End main-content */}
+        </main>
       )}
     </div>
   );

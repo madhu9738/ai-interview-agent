@@ -1,76 +1,36 @@
-# AI Interview Platform - Frozen Python Dependencies
-# Generated: April 8, 2026
-# Python Version: 3.10.13
-# 
-# Install with: pip install -r requirements-frozen.txt
+# AI Interview Platform - Simplified Python Dependencies
+# Compatible versions for Docker deployment
 
 # Core Framework
-fastapi==0.128.5
-uvicorn==0.40.0
-websockets==15.0.1
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+websockets==11.0.3
 
 # AI/ML Libraries
-groq==0.37.1
-livekit==1.1.3
-livekit-agents==1.5.1
-livekit-api==1.1.0
-livekit-blingfire==1.1.0
-livekit-plugins-openai==1.5.1
-livekit-protocol==1.1.3
+groq==0.4.1
+livekit==0.15.2
+livekit-agents==0.8.1
+livekit-api==0.6.0
+livekit-plugins-openai==0.6.1
+livekit-protocol==0.5.0
 
 # Authentication
-PyJWT==2.12.1
+PyJWT==2.8.0
 
 # Configuration
-python-dotenv==1.2.1
+python-dotenv==1.0.0
 
-# Dependencies (auto-installed with above)
-aiofiles==25.1.0
-aiohappyeyeballs==2.6.1
-aiohttp==3.13.3
-aiosignal==1.4.0
-annotated-types==0.7.0
-anyio==4.12.1
-appdirs==1.4.4
-async-timeout==4.0.3
-asyncio==4.0.0
-attrs==25.4.0
-av==17.0.0
-backoff==2.2.1
-certifi==2026.1.4
-cffi==1.18.1
-charset-normalizer==3.4.1
-click==8.1.8
-cryptography==45.0.0
-dataclasses-json==0.6.7
-distro==1.9.0
-frozenlist==1.5.0
-grpcio==1.68.0
-grpcio-tools==1.68.0
-h11==0.14.0
-httpcore==1.1.0
-httpx==0.27.2
-idna==3.10
-inflect==7.4.0
-marshmallow==3.23.1
-marshmallow-enum==1.5.1
-multidict==7.2.1
-mypy-extensions==1.0.0
-numpy==1.26.4
-openai==1.59.3
-packaging==24.2
-protobuf==5.29.3
-pycparser==2.22
-pydantic==2.10.6
-pydantic-core==2.27.2
-pyopenssl==25.0.0
-pysrt==1.1.2
-python-multipart==0.0.9
-requests==2.32.3
-rfc3986==2.0.0
-sniffio==1.3.1
-starlette==0.41.2
-typing-extensions==4.12.2
-typing-inspect==0.9.0
-urllib3==2.3.0
-yarl==1.15.10
+# Web framework dependencies
+pydantic==2.5.0
+starlette==0.27.0
+
+# HTTP client
+httpx==0.25.2
+aiohttp==3.9.1
+
+# Audio processing
+av==11.0.0
+
+# Utilities
+typing-extensions==4.8.0
+click==8.1.7

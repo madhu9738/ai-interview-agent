@@ -32,7 +32,9 @@ services:
       retries: 3
       start_period: 40s
 
-  # Voice Agent
+  # Voice Agent — joins AGENT_CONFIG_PATH room (default interview-room), not per-session lk-* rooms.
+  # For /interview?session=... links, run technical_interview_agent on the host with INTERVIEW_SESSION_ID set
+  # (see InterviewLinkGenerator / in-app hint), or extend this service with that env and technical_interview.json.
   voice-agent:
     build: .
     container_name: ai-interview-voice-agent
@@ -58,7 +60,7 @@ services:
 
   # LiveKit Server
   livekit:
-    image: livekit/livekit-server:1.10.0
+    image: livekit/livekit-server:latest
     container_name: livekit-server
     ports:
       - "7880:7880"
@@ -80,7 +82,7 @@ services:
 
   # Node.js Frontend
   frontend:
-    image: node:25.2.1-alpine
+    image: node:20-alpine
     container_name: ai-interview-frontend
     working_dir: /app/frontend
     ports:

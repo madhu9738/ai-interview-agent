@@ -12,13 +12,13 @@
   "speech": {
     "stt_model": "whisper-large-v3",
     "stt_language": "en",
-    "vad_rms_threshold": 500,
+    "vad_rms_threshold": 420,
     "min_speech_ms": 600,
     "end_of_turn_silence_ms": 1600,
     "fast_sentence_pause_ms": 950,
     "fast_sentence_min_speech_ms": 1800,
     "max_utterance_ms": 25000,
-    "min_peak_rms": 650,
+    "min_peak_rms": 520,
     "duplicate_transcript_window_seconds": 12,
     "short_acknowledgement_window_seconds": 8
   },

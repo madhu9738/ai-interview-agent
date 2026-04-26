@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import audioop
+import json
 import os
 import time
 from contextlib import suppress
@@ -20,7 +21,7 @@ from .conversation_support import (
     normalize_spoken_reply,
     shape_reply_for_speech,
 )
-from .config import ROOT_DIR, load_app_config
+from .config import ROOT_DIR, load_app_config, read_session_livekit_room
 from .speech_support import stream_speech, speech_to_text
 
 
@@ -33,19 +34,28 @@ SHORT_ACKNOWLEDGEMENTS = {
 }
 
 
-def create_agent_token() -> str:
+def create_agent_token(room_name: str | None = None) -> str:
     if not config.livekit_api_key or not config.livekit_api_secret:
         raise RuntimeError("LIVEKIT_API_KEY or LIVEKIT_API_SECRET is missing")
 
+    resolved_room = room_name or read_session_livekit_room() or config.room_name
     now = int(time.time())
+    agent_label = (os.getenv("INTERVIEW_AGENT_DISPLAY_NAME", "") or "Alex").strip() or "Alex"
+    meta_obj = {
+        "participant_kind": "agent",
+        "role": "interviewer",
+        "label": agent_label,
+    }
     payload = {
         "iss": config.livekit_api_key,
         "sub": config.agent_identity,
+        "name": agent_label,
+        "metadata": json.dumps(meta_obj, ensure_ascii=False),
         "iat": now,
         "exp": now + 3600,
         "video": {
             "roomJoin": True,
-            "room": config.room_name,
+            "room": resolved_room,
             "canPublish": True,
             "canSubscribe": True,
         },
@@ -199,6 +209,7 @@ class ConversationState:
     recent_user_transcripts: list[tuple[str, float]] = field(default_factory=list)
     transcript_logger: ConversationLogger | None = None
     greeted_participants: set[str] = field(default_factory=set)
+    participants: dict[str, dict] = field(default_factory=dict) # identity -> metadata_dict
 
 
 async def process_utterance(
@@ -211,6 +222,9 @@ async def process_utterance(
     speech_duration_ms: float,
     peak_energy: int,
 ) -> None:
+    participant_info = conversation_state.participants.get(participant_identity, {})
+    speaker_name = participant_info.get("label") or participant_identity
+    speaker_role = participant_info.get("participant_kind") or "interviewee"
     try:
         transcript = await speech_to_text(
             utterance,
@@ -256,9 +270,9 @@ async def process_utterance(
             print(f"ℹ️ Ignoring likely acknowledgement hallucination: {transcript}")
             return
 
-        print(f"📝 {participant_identity}: {transcript}")
+        print(f"📝 {speaker_name} ({speaker_role}): {transcript}")
         if conversation_state.transcript_logger:
-            conversation_state.transcript_logger.write("Candidate", transcript)
+            conversation_state.transcript_logger.write(speaker_name, transcript)
 
         conversation_state.last_user_transcript = normalized
         conversation_state.last_user_transcript_at = now
@@ -272,9 +286,23 @@ async def process_utterance(
                 "🧭 Conversation style "
                 f"state={style.user_state} tone={style.tone} humor={'yes' if style.humor_allowed else 'no'}"
             )
-            reply_messages = build_reply_messages(conversation_state.history, transcript, style)
+            panel_members = [
+                f"{p.get('label', 'Unknown')} ({p.get('participant_kind', 'guest')})"
+                for ident, p in conversation_state.participants.items()
+                if p.get("participant_kind") != "agent"
+            ]
+            panel_info = "Active participants in the room:\n- " + "\n- ".join(panel_members) if panel_members else ""
+            
+            reply_messages = build_reply_messages(
+                conversation_state.history, 
+                transcript, 
+                style, 
+                speaker_name=speaker_name,
+                speaker_role=speaker_role,
+                panel_info=panel_info
+            )
             reply = await asyncio.to_thread(ask_llm_with_history, reply_messages)
-            conversation_state.history.append({"role": "user", "content": transcript})
+            conversation_state.history.append({"role": "user", "content": f"[{speaker_name}]: {transcript}"})
             await deliver_agent_message(audio_source, conversation_state, reply, style=style)
     except Exception as exc:
         print(f"❌ Utterance processing error: {exc}")
@@ -402,9 +430,10 @@ async def handle_audio_track(
 
 async def main() -> None:
     transcript_logger = ConversationLogger.create()
+    effective_room = read_session_livekit_room() or config.room_name
     print(
         f"🔌 Connecting agent pid={os.getpid()} to {config.livekit_url} "
-        f"room={config.room_name} identity={config.agent_identity}"
+        f"room={effective_room} identity={config.agent_identity}"
     )
     print(f"🧠 Using prompt file {config.prompt_path}")
     print(f"🤖 Using LLM model {config.llm_model}")
@@ -418,12 +447,15 @@ async def main() -> None:
     async def greet_participant_if_needed(participant_identity: str) -> None:
         if participant_identity == config.agent_identity:
             return
-        if participant_identity in conversation_state.greeted_participants:
-            return
-        if audio_source is None:
-            return
         if participant_identity not in room.remote_participants:
             return
+
+        participant = room.remote_participants.get(participant_identity)
+        if participant and participant.metadata:
+            try:
+                conversation_state.participants[participant_identity] = json.loads(participant.metadata)
+            except Exception:
+                pass
 
         conversation_state.greeted_participants.add(participant_identity)
         await asyncio.sleep(config.startup_greeting_delay_seconds)
@@ -442,8 +474,21 @@ async def main() -> None:
     @room.on("participant_connected")
     def on_participant_connected(participant):
         print(f"👤 Participant connected: {participant.identity}")
+        if participant.metadata:
+            try:
+                conversation_state.participants[participant.identity] = json.loads(participant.metadata)
+            except Exception:
+                pass
         if participant.identity != config.agent_identity:
             asyncio.create_task(greet_participant_if_needed(participant.identity))
+
+    @room.on("participant_metadata_changed")
+    def on_participant_metadata_changed(participant, _):
+        if participant.metadata:
+            try:
+                conversation_state.participants[participant.identity] = json.loads(participant.metadata)
+            except Exception:
+                pass
 
     @room.on("track_subscribed")
     def on_track_subscribed(track, publication, participant):
@@ -466,9 +511,15 @@ async def main() -> None:
             task.cancel()
         print(f"👋 Stopped listening to {participant.identity}")
 
-    token = create_agent_token()
+    token = create_agent_token(effective_room)
     await room.connect(config.livekit_url, token)
     print("✅ Agent joined room")
+
+    # Register self in participants
+    conversation_state.participants[config.agent_identity] = {
+        "label": "Alex",
+        "participant_kind": "agent"
+    }
 
     audio_source = rtc.AudioSource(config.tts_sample_rate, config.tts_channels)
     local_track = rtc.LocalAudioTrack.create_audio_track("agent-voice", audio_source)
@@ -477,10 +528,15 @@ async def main() -> None:
     await room.local_participant.publish_track(local_track, publish_options)
     print("🔊 Agent audio track published")
 
-    for participant in room.remote_participants.values():
-        print(f"👤 Existing participant: {participant.identity}")
-        if participant.identity != config.agent_identity:
-            asyncio.create_task(greet_participant_if_needed(participant.identity))
+    for identity, participant in room.remote_participants.items():
+        print(f"👤 Existing participant: {identity}")
+        if participant.metadata:
+            try:
+                conversation_state.participants[identity] = json.loads(participant.metadata)
+            except Exception:
+                pass
+        if identity != config.agent_identity:
+            asyncio.create_task(greet_participant_if_needed(identity))
 
     print("✅ Agent ready for conversation")
 

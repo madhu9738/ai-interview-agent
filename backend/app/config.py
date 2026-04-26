@@ -266,3 +266,19 @@ def load_app_config() -> AppConfig:
         prompt_path=prompt_path,
         config_path=config_path,
     )
+
+
+LIVEKIT_ROOM_SESSION_PATH = ROOT_DIR / "runtime" / "livekit_room_session.json"
+
+
+def read_session_livekit_room() -> str | None:
+    """Room id written by POST /interview/room-session for the interviewer process to join."""
+    path = LIVEKIT_ROOM_SESSION_PATH
+    if not path.exists():
+        return None
+    try:
+        data = _read_json(path)
+        name = str(data.get("room", "")).strip()
+        return name or None
+    except Exception:
+        return None

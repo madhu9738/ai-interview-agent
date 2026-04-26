@@ -1,0 +1,11 @@
+Coding Exercise
+
+Given a list of integers called `latencies` and an integer called `threshold`, write a function that returns the length of the longest contiguous subarray where every element is strictly less than `threshold`.
+
+Example:
+  latencies = [1, 4, 2, 8, 5, 3], threshold = 5
+  The answer is 3, because the subarray [1, 4, 2] has three elements all strictly less than 5.
+
+When you are ready to walk through it, let me know your approach before you start coding, or feel free to go straight into the code — whichever you prefer.
+
+After you submit, we will discuss your approach, any edge cases you considered, and the time and space complexity of your solution.

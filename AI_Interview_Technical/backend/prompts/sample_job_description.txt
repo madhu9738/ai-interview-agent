@@ -1,0 +1,16 @@
+Senior Machine learning Engineer
+
+Responsibilities:
+- Design and build scalable machine learning model.
+- Work on APIs, data models, and distributed systems concerns.
+- Improve reliability, observability, and ML model quality.
+- Collaborate closely with product, frontend, and platform teams.
+- Mentor ML engineers and drive good technical decision-making.
+
+Preferred skills:
+- Python
+- REST APIs
+- SQL and data modeling
+- Cloud infrastructure
+- Debugging production systems
+- System design and architecture

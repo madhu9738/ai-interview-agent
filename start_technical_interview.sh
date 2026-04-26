@@ -121,6 +121,7 @@ echo "Starting token server for technical interview mode..."
 (
   cd "$ROOT_DIR"
   exec env AGENT_CONFIG_PATH="$TECHNICAL_CONFIG" \
+    INTERVIEW_AGENT_AUTOSTART_ENABLED="${INTERVIEW_AGENT_AUTOSTART_ENABLED:-true}" \
     uvicorn backend.app.token_server:app --host 0.0.0.0 --port 8000
 ) >"$LOG_DIR/token_server_technical.log" 2>&1 &
 TOKEN_SERVER_PID=$!

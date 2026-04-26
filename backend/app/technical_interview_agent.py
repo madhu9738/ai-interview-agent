@@ -14,11 +14,12 @@ import jwt
 from groq import Groq
 from livekit import rtc
 
-from .config import ROOT_DIR, load_app_config
+from .config import ROOT_DIR, load_app_config, read_session_livekit_room
 from .conversation_support import (
     ConversationStyle,
     enforce_interviewer_question_quality,
     infer_conversation_style,
+    infer_interview_conversation_style,
     normalize_spoken_reply,
     shape_reply_for_speech,
 )
@@ -64,7 +65,64 @@ TECHNICAL_INTERVIEW_STATE_PATH = ROOT_DIR / "runtime" / f"{config.interview_type
 TECHNICAL_INTERVIEW_TEST_MODE_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_interview_test_mode.json"
 DYNAMIC_CODING_PROMPT_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_dynamic_coding_prompt.json"
 CODING_MUTED_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_coding_muted.json"
+CODING_EVALUATION_PATH = ROOT_DIR / "runtime" / f"{config.interview_type}_coding_evaluation.json"
+INTERVIEW_SESSION_ID = os.getenv("INTERVIEW_SESSION_ID", "").strip()
+MANIFEST_ROOM: str | None = None
+ACTIVE_CONVERSATION_DIR = CONVERSATION_LOG_DIR
+
+
+def _bootstrap_interview_session_workspace() -> None:
+    """Point runtime paths and JD/resume at a per-candidate session when INTERVIEW_SESSION_ID is set."""
+    global TECHNICAL_AGENT_QUEUE_DIR, TECHNICAL_INTERVIEW_STATE_PATH, TECHNICAL_INTERVIEW_TEST_MODE_PATH
+    global DYNAMIC_CODING_PROMPT_PATH, CODING_MUTED_PATH, CODING_EVALUATION_PATH
+    global ACTIVE_CONVERSATION_DIR, MANIFEST_ROOM, config
+
+    if not INTERVIEW_SESSION_ID:
+        return
+    from .interview_session_support import is_valid_session_id, load_manifest, resolve_runtime_paths
+
+    if not is_valid_session_id(INTERVIEW_SESSION_ID):
+        print(f"⚠️ INTERVIEW_SESSION_ID is not a valid session id: {INTERVIEW_SESSION_ID!r}")
+        return
+    manifest = load_manifest(INTERVIEW_SESSION_ID)
+    if not manifest:
+        print(f"⚠️ No interview session manifest for INTERVIEW_SESSION_ID={INTERVIEW_SESSION_ID!r}")
+        return
+
+    rp = resolve_runtime_paths(INTERVIEW_SESSION_ID, config.interview_type)
+    TECHNICAL_AGENT_QUEUE_DIR = rp.agent_queue_dir
+    TECHNICAL_INTERVIEW_STATE_PATH = rp.interview_state
+    TECHNICAL_INTERVIEW_TEST_MODE_PATH = rp.interview_test_mode
+    DYNAMIC_CODING_PROMPT_PATH = rp.dynamic_coding_prompt
+    CODING_MUTED_PATH = rp.coding_muted
+    CODING_EVALUATION_PATH = rp.coding_evaluation
+    ACTIVE_CONVERSATION_DIR = rp.conversation_dir
+    MANIFEST_ROOM = str(manifest.get("room") or "").strip() or None
+
+    jd = str(manifest.get("job_description_text") or "").strip()
+    if jd:
+        config.job_description_text = jd
+    if "resume_text" in manifest:
+        config.resume_text = str(manifest.get("resume_text") or "")
+    it = str(manifest.get("interview_type") or "").strip()
+    if it:
+        config.interview_type = it
+
+    print(
+        f"📎 Interview session workspace: session={INTERVIEW_SESSION_ID} room={MANIFEST_ROOM or config.room_name}"
+    )
+
+
+_bootstrap_interview_session_workspace()
 SHORT_ACKNOWLEDGEMENTS = {"thank you", "thank you."}
+STT_HALLUCINATION_PHRASES = {
+    "do not translate",
+    "do not translate.",
+    "translation is not available",
+    "translation is not available.",
+    "transcribe this as spoken english only. do not translate.",
+    "transcribe this as spoken english only",
+}
 CONTINUATION_HOLD_SECONDS = 2.4
 LONG_ANSWER_SPEECH_MS = 3600
 LONG_ANSWER_SILENCE_MS = 2400
@@ -73,6 +131,101 @@ SILENCE_FINAL_WARNING_SECONDS = 45.0
 SILENCE_DISCONNECT_SECONDS = 60.0
 UNCLEAR_AUDIO_RECOVERY_THRESHOLD = 2
 UNCLEAR_AUDIO_RECOVERY_COOLDOWN_SECONDS = 20.0
+
+
+def _opening_setup_is_pending(conversation_state: "TechnicalInterviewConversationState") -> bool:
+    # We record the greeting as "opening:greeting" when Alex speaks first.
+    # Until "opening:setup" is asked, we treat the opening setup as mandatory.
+    return (
+        conversation_state.interview_state.stage == STAGE_OPENING
+        and "opening:greeting" in conversation_state.interview_state.asked_questions
+        and "opening:setup" not in conversation_state.interview_state.asked_questions
+    )
+
+
+def enforce_opening_setup_requirements(reply: str, target_question: str) -> str:
+    """
+    Ensure Alex always covers the opening "confidence builder" checklist before the interview starts.
+
+    We keep the body LLM-driven, but we deterministically add any missing points so we never skip:
+    - proctoring heads-up (camera + avoid switching apps)
+    - expected duration (~30 minutes)
+    - structure (technical discussion then coding)
+    - quiet environment request
+    And we ensure we end with the exact target question.
+    """
+
+    text = (reply or "").strip()
+
+    # Remove any occurrences of the target question so we can re-append it as the final line.
+    if target_question:
+        text = "\n".join(
+            line
+            for line in text.splitlines()
+            if line.strip() and line.strip() != target_question.strip()
+        ).strip()
+
+    normalized = text.lower()
+
+    def has_duration() -> bool:
+        return ("30" in normalized and "minute" in normalized) or ("thirty" in normalized and "minute" in normalized)
+
+    def has_structure() -> bool:
+        # We want the candidate to hear "technical discussion" and "coding" explicitly.
+        return ("technical" in normalized) and ("coding" in normalized)
+
+    def has_proctoring() -> bool:
+        return ("proctor" in normalized) or ("camera" in normalized) or ("switch" in normalized) or ("tab" in normalized)
+
+    def has_quiet_env() -> bool:
+        return ("quiet" in normalized) or ("noise" in normalized) or ("environment" in normalized)
+
+    additions: list[str] = []
+    if not has_duration():
+        additions.append("This should take about 30 minutes.")
+    if not has_structure():
+        additions.append("We’ll keep it simple: a technical discussion first, and then a short coding exercise.")
+    if not has_proctoring():
+        additions.append(
+            "Just a quick heads-up—this is a proctored interview, so please keep your camera on and avoid switching between applications during the session."
+        )
+    if not has_quiet_env():
+        additions.append("And if you can, stay in a quiet place so we can keep the conversation smooth.")
+
+    parts: list[str] = []
+    if text:
+        parts.append(text)
+    parts.extend(additions)
+    if target_question:
+        parts.append(target_question.strip())
+
+    return "\n".join(parts).strip()
+
+
+def build_opening_setup_script(candidate_transcript: str) -> str:
+    """
+    Deterministic opening setup (confidence builder) that we always deliver before asking
+    'Do you have any questions for me?'. This avoids relying on the LLM for mandatory
+    onboarding points and avoids sentence-trimming that can drop them.
+    """
+
+    normalized = (candidate_transcript or "").strip().lower()
+    ack = "Thanks."
+    if any(token in normalized for token in ("how are you", "and you")):
+        ack = "I'm doing well, thanks for asking."
+    elif normalized in {"hi", "hello", "hey"}:
+        ack = "Hi—good to meet you."
+    elif any(token in normalized for token in ("good", "fine", "great", "doing well", "all good", "ok", "okay")):
+        ack = "Good to hear."
+    elif normalized:
+        ack = "Got it."
+
+    # Keep this to 2-3 sentences (no question marks) so TTS shaping won't drop points.
+    return (
+        f"{ack} Before we start, here’s what to expect. "
+        "This will take about 30 minutes: we’ll do a technical discussion first, and then a short coding exercise. "
+        "It’s a proctored session, so please keep your camera on, avoid switching between applications, and if you can, stay somewhere quiet so we can keep the conversation smooth."
+    ).strip()
 RECONNECT_RESUME_DELAY_SECONDS = 1.0
 MAX_RECENT_HISTORY_MESSAGES = 6
 INTERVIEW_TEST_STAGE_ORDER = [
@@ -90,24 +243,141 @@ INTERVIEW_TEST_STAGE_ORDER = [
 INTERVIEW_TEST_MODE_ALLOWED = os.getenv("INTERVIEW_TEST_MODE_ENABLED", "true").lower() == "true"
 
 
-def create_agent_token() -> str:
+def create_agent_token(room_name: str | None = None) -> str:
     if not config.livekit_api_key or not config.livekit_api_secret:
         raise RuntimeError("LIVEKIT_API_KEY or LIVEKIT_API_SECRET is missing")
 
+    resolved_room = room_name or MANIFEST_ROOM or read_session_livekit_room() or config.room_name
     now = int(time.time())
+    agent_label = (os.getenv("INTERVIEW_AGENT_DISPLAY_NAME", "") or "Alex").strip() or "Alex"
+    meta_obj = {
+        "participant_kind": "agent",
+        "role": "interviewer",
+        "label": agent_label,
+    }
     payload = {
         "iss": config.livekit_api_key,
         "sub": config.agent_identity,
+        "name": agent_label,
+        "metadata": json.dumps(meta_obj, ensure_ascii=False),
         "iat": now,
         "exp": now + 3600,
         "video": {
             "roomJoin": True,
-            "room": config.room_name,
+            "room": resolved_room,
             "canPublish": True,
             "canSubscribe": True,
         },
     }
     return jwt.encode(payload, config.livekit_api_secret, algorithm="HS256")
+
+
+def _participant_kind_from_rtc(metadata: str) -> str:
+    try:
+        return str(json.loads(metadata or "{}").get("participant_kind") or "").lower()
+    except Exception:
+        return ""
+
+
+def _participant_meta_from_rtc(metadata: str) -> dict:
+    try:
+        payload = json.loads(metadata or "{}")
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _speaker_profile(
+    conversation_state: "TechnicalInterviewConversationState",
+    participant_identity: str,
+) -> tuple[str, str, str]:
+    participant_info = conversation_state.participants.get(participant_identity, {})
+    participant_kind = str(participant_info.get("participant_kind") or "").strip().lower()
+    role = str(participant_info.get("role") or "").strip().lower()
+    label = str(participant_info.get("label") or "").strip()
+
+    if participant_kind == "interviewee":
+        return "Candidate", "interviewee", label or "Candidate"
+    if role == "hr":
+        return "HR", "observer", label or "HR"
+    if role == "evaluator":
+        return "Technical evaluator", "observer", label or "Technical evaluator"
+    if participant_kind == "observer":
+        return label or "Panel", "observer", label or "Panel"
+    return label or participant_identity, participant_kind or "guest", label or participant_identity
+
+
+def _participant_panel_lines(conversation_state: "TechnicalInterviewConversationState") -> list[str]:
+    lines = []
+    for participant_info in conversation_state.participants.values():
+        participant_kind = str(participant_info.get("participant_kind") or "").strip().lower()
+        if participant_kind == "agent":
+            continue
+        role = str(participant_info.get("role") or participant_kind or "guest").strip()
+        label = str(participant_info.get("label") or "Unknown").strip() or "Unknown"
+        lines.append(f"{label} ({role})")
+    return lines
+
+
+def _participant_is_interviewee(info: dict | None) -> bool:
+    if not info:
+        return False
+    return str(info.get("participant_kind") or "").strip().lower() == "interviewee"
+
+
+def _participant_drives_interview(
+    conversation_state: "TechnicalInterviewConversationState",
+    participant_identity: str,
+) -> bool:
+    return _participant_is_interviewee(conversation_state.participants.get(participant_identity))
+
+
+def _remote_interviewee_identities(
+    room: rtc.Room,
+    conversation_state: "TechnicalInterviewConversationState",
+) -> list[str]:
+    identities: list[str] = []
+    for participant in room.remote_participants.values():
+        if participant.identity == config.agent_identity:
+            continue
+        info = conversation_state.participants.get(participant.identity)
+        if info is None:
+            info = _participant_meta_from_rtc(getattr(participant, "metadata", "") or "")
+            if info:
+                conversation_state.participants[participant.identity] = info
+        if _participant_is_interviewee(info):
+            identities.append(participant.identity)
+    return identities
+
+
+def _observer_or_panel_guidance(
+    conversation_state: "TechnicalInterviewConversationState",
+    speaker_label: str,
+    display_name: str,
+) -> str:
+    current_thread = redirect_question_for_current_thread(conversation_state.interview_state)
+    return "\n".join(
+        [
+            "Panel-interruption runtime brief:",
+            f"- Speaker: {speaker_label}.",
+            "- This speaker is not the interviewee.",
+            f"- Acknowledge {display_name} briefly and professionally.",
+            "- If they asked a question or made a comment, respond in one or two short sentences at most.",
+            "- Then steer the interview back to the candidate without losing the current thread.",
+            f"- Redirect back with something close to: {current_thread}",
+            "- Do not count this as a candidate answer.",
+            "- Keep control of the interview flow.",
+        ]
+    )
+
+
+def _room_has_interviewee_remote(room: rtc.Room) -> bool:
+    for p in room.remote_participants.values():
+        if p.identity == config.agent_identity:
+            continue
+        if _participant_kind_from_rtc(getattr(p, "metadata", "") or "") == "interviewee":
+            return True
+    return False
 
 
 def _frame_bytes(frame: rtc.AudioFrame) -> bytes:
@@ -244,9 +514,9 @@ class ConversationLogger:
 
     @classmethod
     def create(cls) -> "ConversationLogger":
-        CONVERSATION_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        ACTIVE_CONVERSATION_DIR.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        log_path = CONVERSATION_LOG_DIR / f"conversation-{timestamp}.log"
+        log_path = ACTIVE_CONVERSATION_DIR / f"conversation-{timestamp}.log"
         log_path.write_text("", encoding="utf-8")
         return cls(log_path=log_path)
 
@@ -270,6 +540,7 @@ class TechnicalInterviewConversationState:
     pending_candidate_transcript_at: float = 0.0
     transcript_logger: ConversationLogger | None = None
     greeted_participants: set[str] = field(default_factory=set)
+    participants: dict[str, dict] = field(default_factory=dict)
     interview_state: InterviewState = field(default_factory=InterviewState)
     service_started_at: float = field(default_factory=time.time)
     last_candidate_activity_at: float = 0.0
@@ -447,6 +718,14 @@ def mark_candidate_activity(conversation_state: TechnicalInterviewConversationSt
     conversation_state.silence_final_warning_at = 0.0
 
 
+def mark_interviewee_activity_if_needed(
+    conversation_state: TechnicalInterviewConversationState,
+    participant_identity: str,
+) -> None:
+    if _participant_drives_interview(conversation_state, participant_identity):
+        mark_candidate_activity(conversation_state)
+
+
 async def register_unclear_audio_event(
     audio_source: rtc.AudioSource,
     conversation_state: TechnicalInterviewConversationState,
@@ -460,11 +739,19 @@ async def register_unclear_audio_event(
     if now < conversation_state.agent_speaking_until or conversation_state.pending_candidate_transcript:
         return
 
-    notice = (
-        "I may not be catching you clearly on my side. Please take your time and speak a little more clearly when you're ready."
-        if conversation_state.unclear_audio_notices_sent == 0
-        else "The audio seems a little unclear on my side. Let's continue once it's stable."
-    )
+    if _opening_setup_is_pending(conversation_state):
+        # Early in the interview we avoid blaming "audio issues" too quickly.
+        notice = (
+            "No rush—take a second to get settled. When you're ready, just say hello and we’ll get started."
+            if conversation_state.unclear_audio_notices_sent == 0
+            else "Take your time—when you're ready, say anything and we’ll continue."
+        )
+    else:
+        notice = (
+            "I may not be catching you clearly on my side. Please take your time and speak a little more clearly when you're ready."
+            if conversation_state.unclear_audio_notices_sent == 0
+            else "The audio seems a little unclear on my side. Let's continue once it's stable."
+        )
 
     async with conversation_state.response_lock:
         if time.time() < conversation_state.agent_speaking_until or conversation_state.pending_candidate_transcript:
@@ -489,11 +776,8 @@ async def process_interview_resilience(
     while True:
         await asyncio.sleep(1.0)
 
-        candidate_present = any(
-            participant.identity != config.agent_identity
-            for participant in room.remote_participants.values()
-        )
-        if not candidate_present:
+        interviewee_identities = _remote_interviewee_identities(room, conversation_state)
+        if not interviewee_identities:
             continue
 
         now = time.time()
@@ -525,7 +809,11 @@ async def process_interview_resilience(
                 await deliver_agent_message(
                     audio_source,
                     conversation_state,
-                    "I haven't heard a response for a little while. If you're still there, please say anything when you're ready.",
+                    (
+                        "No rush—when you're ready, just say hello so I know you can hear me."
+                        if _opening_setup_is_pending(conversation_state)
+                        else "I haven't heard a response for a little while. If you're still there, please say anything when you're ready."
+                    ),
                     log_to_transcript=True,
                     add_to_history=True,
                 )
@@ -555,6 +843,8 @@ async def resume_after_reconnect_if_needed(
     participant_identity: str,
 ) -> None:
     if participant_identity == config.agent_identity:
+        return
+    if not _participant_drives_interview(conversation_state, participant_identity):
         return
     if not conversation_state.candidate_connection_interrupted:
         return
@@ -586,6 +876,10 @@ def build_interview_reply_messages(
     transcript: str,
     style: ConversationStyle,
     orchestration_message: str,
+    *,
+    speaker_label: str = "Candidate",
+    speaker_role: str = "interviewee",
+    panel_lines: list[str] | None = None,
 ) -> list[dict]:
     recent_history = compact_history_for_turn(history)
     turn_style_message = (
@@ -593,19 +887,25 @@ def build_interview_reply_messages(
         f"- User state: {style.user_state}.\n"
         f"- Tone: {style.tone}.\n"
         f"- Empathy: {style.empathy_level}.\n"
+        "- Voice: calm, warm, and mature. Sound like a senior interviewer.\n"
+        "- Be human, not casual: avoid hype/cheerleading ('awesome', 'amazing', 'no worries'), but don't sound robotic.\n"
+        "- Use short, grounded acknowledgements only when earned, e.g. 'Okay', 'That helps', 'Understood', 'Makes sense'.\n"
         "- Keep the reply short, natural, and human.\n"
         "- Use at most one brief acknowledgement if it genuinely fits.\n"
         "- Ask one complete question, not a fragment.\n"
         "- Never output broken prompts like 'Great?' or 'data model?'.\n"
         "- Preserve the interviewer's ownership-oriented ask clearly.\n"
     )
+    panel_info = ""
+    if panel_lines:
+        panel_info = "Active participants in the room:\n- " + "\n- ".join(panel_lines)
     return [
         *recent_history,
         {
             "role": "system",
-            "content": f"{orchestration_message}\n\n{turn_style_message}",
+            "content": "\n\n".join(part for part in (orchestration_message, turn_style_message, panel_info) if part),
         },
-        {"role": "user", "content": transcript},
+        {"role": "user", "content": f"[{speaker_label} ({speaker_role})]: {transcript}"},
     ]
 
 
@@ -708,6 +1008,12 @@ async def process_utterance(
     peak_energy: int,
 ) -> None:
     try:
+        speaker_label, speaker_role, speaker_display_name = _speaker_profile(
+            conversation_state,
+            participant_identity,
+        )
+        is_interviewee = speaker_role == "interviewee"
+        panel_lines = _participant_panel_lines(conversation_state)
         now = time.time()
         stt_started_at = time.perf_counter()
         transcript = await speech_to_text(
@@ -729,6 +1035,10 @@ async def process_utterance(
 
         normalized = transcript.strip().lower()
         if not normalized:
+            return
+        if normalized in STT_HALLUCINATION_PHRASES:
+            print(f"ℹ️ Ignoring likely STT instruction hallucination: {transcript}")
+            await register_unclear_audio_event(audio_source, conversation_state)
             return
         if peak_energy < config.min_peak_rms:
             print(f"ℹ️ Ignoring low-energy transcript: {transcript}")
@@ -776,96 +1086,156 @@ async def process_utterance(
             print(f"⏳ Holding likely continuation from {participant_identity}: {transcript}")
             return
 
-        print(f"📝 {participant_identity}: {transcript}")
+        print(f"📝 {speaker_display_name} ({speaker_role}): {transcript}")
         if conversation_state.transcript_logger:
-            conversation_state.transcript_logger.write("Candidate", transcript)
+            conversation_state.transcript_logger.write(speaker_label, transcript)
 
-        mark_candidate_activity(conversation_state)
+        if is_interviewee:
+            mark_interviewee_activity_if_needed(conversation_state, participant_identity)
         conversation_state.last_user_transcript = normalized
         conversation_state.last_user_transcript_at = now
         conversation_state.recent_user_transcripts.append((normalized, now))
         conversation_state.consecutive_unclear_audio_events = 0
 
         async with conversation_state.response_lock:
-            update_interview_state(
-                conversation_state.interview_state,
-                transcript,
-                config.mandatory_questions,
-            )
-            style = infer_conversation_style(transcript, conversation_state.last_user_state)
+            style = infer_interview_conversation_style(transcript, conversation_state.last_user_state)
             conversation_state.last_user_state = style.user_state
             apply_interview_test_mode_if_needed(conversation_state)
-            plan = choose_next_interview_plan(
-                config,
-                conversation_state.interview_state,
-                transcript,
-            )
-            conversation_state.latest_planner_objective = plan.objective
-            conversation_state.latest_planner_reason = plan.notes[0] if plan.notes else ""
-            previous_stage = conversation_state.interview_state.stage
-            if await maybe_complete_test_mode(
-                audio_source,
-                conversation_state,
-                style,
-                current_stage=previous_stage,
-                next_stage=plan.stage,
-            ):
-                conversation_state.history.append({"role": "user", "content": transcript})
-                return
-            transition_to_stage(conversation_state.interview_state, plan.stage)
-            write_interview_runtime_state(
-                conversation_state,
-                next_stage=(
-                    plan.stage
-                    if previous_stage != plan.stage
-                    else default_upcoming_stage(plan.stage, conversation_state.test_mode)
-                ),
-            )
-            if (
-                previous_stage != conversation_state.interview_state.stage
-                and conversation_state.transcript_logger
-            ):
-                conversation_state.transcript_logger.write(
-                    "System",
-                    f"Interview stage changed: {previous_stage} -> {conversation_state.interview_state.stage}",
+            if is_interviewee:
+                update_interview_state(
+                    config,
+                    conversation_state.interview_state,
+                    transcript,
+                    config.mandatory_questions,
+                    coding_evaluation_path=CODING_EVALUATION_PATH,
                 )
-            if plan.target_topic:
-                conversation_state.interview_state.last_focus_area = plan.target_topic
+                plan = choose_next_interview_plan(
+                    config,
+                    conversation_state.interview_state,
+                    transcript,
+                )
+                conversation_state.latest_planner_objective = plan.objective
+                conversation_state.latest_planner_reason = plan.notes[0] if plan.notes else ""
+                previous_stage = conversation_state.interview_state.stage
+                if await maybe_complete_test_mode(
+                    audio_source,
+                    conversation_state,
+                    style,
+                    current_stage=previous_stage,
+                    next_stage=plan.stage,
+                ):
+                    conversation_state.history.append(
+                        {"role": "user", "content": f"[{speaker_label}]: {transcript}"}
+                    )
+                    return
+                transition_to_stage(conversation_state.interview_state, plan.stage)
+                write_interview_runtime_state(
+                    conversation_state,
+                    next_stage=(
+                        plan.stage
+                        if previous_stage != plan.stage
+                        else default_upcoming_stage(plan.stage, conversation_state.test_mode)
+                    ),
+                )
+                if (
+                    previous_stage != conversation_state.interview_state.stage
+                    and conversation_state.transcript_logger
+                ):
+                    conversation_state.transcript_logger.write(
+                        "System",
+                        f"Interview stage changed: {previous_stage} -> {conversation_state.interview_state.stage}",
+                    )
+                if plan.target_topic:
+                    conversation_state.interview_state.last_focus_area = plan.target_topic
 
-            orchestration_message = build_interview_orchestration_message(
-                config,
-                conversation_state.interview_state,
-                transcript,
-                plan,
-            )
+                orchestration_message = build_interview_orchestration_message(
+                    config,
+                    conversation_state.interview_state,
+                    transcript,
+                    plan,
+                )
+            else:
+                plan = None
+                orchestration_message = _observer_or_panel_guidance(
+                    conversation_state,
+                    speaker_label,
+                    speaker_display_name,
+                )
+                conversation_state.latest_planner_objective = (
+                    f"Acknowledge {speaker_display_name} briefly and return to the candidate."
+                )
+                conversation_state.latest_planner_reason = "Non-interviewee speaker preserved separately from candidate state."
 
             reply_messages = build_interview_reply_messages(
                 conversation_state.history,
                 transcript,
                 style,
                 orchestration_message,
+                speaker_label=speaker_label,
+                speaker_role=speaker_role,
+                panel_lines=panel_lines,
             )
             print(
                 "🧭 Interview stage "
                 f"{conversation_state.interview_state.stage} "
-                f"kind={plan.question_kind} "
+                f"kind={(plan.question_kind if plan else 'panel_follow_up')} "
                 f"mandatory={len(conversation_state.interview_state.mandatory_questions_asked)}/"
                 f"{len(config.mandatory_questions)}"
             )
+
+            if (
+                plan
+                and is_interviewee
+                and plan.question_id == "opening:setup"
+                and plan.should_ask_question
+                and plan.target_question
+            ):
+                # Deterministic onboarding: always deliver expectations + proctoring + structure
+                # before we ask the opening question. This avoids LLM drift and avoids
+                # speech shaping truncating key points in favor of keeping the question.
+                conversation_state.history.append({"role": "user", "content": f"[{speaker_label}]: {transcript}"})
+                await deliver_agent_message(
+                    audio_source,
+                    conversation_state,
+                    build_opening_setup_script(transcript),
+                    style=style,
+                    log_to_transcript=True,
+                    add_to_history=True,
+                )
+                await deliver_agent_message(
+                    audio_source,
+                    conversation_state,
+                    plan.target_question,
+                    style=style,
+                    log_to_transcript=True,
+                    add_to_history=True,
+                )
+                mark_question_asked(
+                    conversation_state.interview_state,
+                    plan.target_question,
+                    config.mandatory_questions,
+                    tracking_id=plan.question_id,
+                )
+                conversation_state.last_agent_reply_at = time.time()
+                return
 
             llm_started_at = time.perf_counter()
             reply = await asyncio.to_thread(ask_llm_with_history, reply_messages)
             llm_elapsed_ms = (time.perf_counter() - llm_started_at) * 1000
             print(f"⏱️ LLM completed in {llm_elapsed_ms:.0f}ms using {len(reply_messages)} messages")
-            conversation_state.history.append({"role": "user", "content": transcript})
+            conversation_state.history.append({"role": "user", "content": f"[{speaker_label}]: {transcript}"})
 
-            if plan.should_ask_question and plan.target_question:
+            if plan and plan.should_ask_question and plan.target_question:
                 reply = enforce_interviewer_question_quality(reply, plan.target_question)
+                if plan.question_id == "opening:setup":
+                    reply = enforce_opening_setup_requirements(reply, plan.target_question)
 
-            if candidate_wants_to_stop(transcript):
+            if is_interviewee and candidate_wants_to_stop(transcript):
                 conversation_state.interview_state.candidate_wants_to_end = True
 
             if (
+                plan
+                and
                 plan.should_ask_question
                 and plan.target_question
                 and plan.question_kind in {"mandatory", "probe", "follow_up", "coding", "closing"}
@@ -877,7 +1247,7 @@ async def process_utterance(
                     tracking_id=plan.question_id,
                 )
 
-            if plan.coding_should_start:
+            if plan and plan.coding_should_start:
                 conversation_state.interview_state.coding_test_started = True
                 conversation_state.interview_state.coding_prompt_delivered = True
                 write_interview_runtime_state(
@@ -922,79 +1292,103 @@ async def flush_pending_candidate_transcript(
     if any(text == normalized for text, _ in conversation_state.recent_user_transcripts):
         return
 
-    print(f"📝 {participant_identity}: {transcript}")
-    if conversation_state.transcript_logger:
-        conversation_state.transcript_logger.write("Candidate", transcript)
+    speaker_label, speaker_role, speaker_display_name = _speaker_profile(
+        conversation_state,
+        participant_identity,
+    )
+    is_interviewee = speaker_role == "interviewee"
+    panel_lines = _participant_panel_lines(conversation_state)
 
-    mark_candidate_activity(conversation_state)
+    print(f"📝 {speaker_display_name} ({speaker_role}): {transcript}")
+    if conversation_state.transcript_logger:
+        conversation_state.transcript_logger.write(speaker_label, transcript)
+
+    if is_interviewee:
+        mark_interviewee_activity_if_needed(conversation_state, participant_identity)
     conversation_state.last_user_transcript = normalized
     conversation_state.last_user_transcript_at = now
     conversation_state.recent_user_transcripts.append((normalized, now))
     conversation_state.consecutive_unclear_audio_events = 0
 
     async with conversation_state.response_lock:
-        update_interview_state(
-            config,
-            conversation_state.interview_state,
-            transcript,
-            config.mandatory_questions,
-        )
-        style = infer_conversation_style(transcript, conversation_state.last_user_state)
+        style = infer_interview_conversation_style(transcript, conversation_state.last_user_state)
         conversation_state.last_user_state = style.user_state
         apply_interview_test_mode_if_needed(conversation_state)
-        plan = choose_next_interview_plan(
-            config,
-            conversation_state.interview_state,
-            transcript,
-        )
-        conversation_state.latest_planner_objective = plan.objective
-        conversation_state.latest_planner_reason = plan.notes[0] if plan.notes else ""
-        previous_stage = conversation_state.interview_state.stage
-        if await maybe_complete_test_mode(
-            audio_source,
-            conversation_state,
-            style,
-            current_stage=previous_stage,
-            next_stage=plan.stage,
-        ):
-            conversation_state.history.append({"role": "user", "content": transcript})
-            return
-        transition_to_stage(conversation_state.interview_state, plan.stage)
-        write_interview_runtime_state(
-            conversation_state,
-            next_stage=(
-                plan.stage
-                if previous_stage != plan.stage
-                else default_upcoming_stage(plan.stage, conversation_state.test_mode)
-            ),
-        )
-        if (
-            previous_stage != conversation_state.interview_state.stage
-            and conversation_state.transcript_logger
-        ):
-            conversation_state.transcript_logger.write(
-                "System",
-                f"Interview stage changed: {previous_stage} -> {conversation_state.interview_state.stage}",
+        if is_interviewee:
+            update_interview_state(
+                config,
+                conversation_state.interview_state,
+                transcript,
+                config.mandatory_questions,
+                coding_evaluation_path=CODING_EVALUATION_PATH,
             )
-        if plan.target_topic:
-            conversation_state.interview_state.last_focus_area = plan.target_topic
+            plan = choose_next_interview_plan(
+                config,
+                conversation_state.interview_state,
+                transcript,
+            )
+            conversation_state.latest_planner_objective = plan.objective
+            conversation_state.latest_planner_reason = plan.notes[0] if plan.notes else ""
+            previous_stage = conversation_state.interview_state.stage
+            if await maybe_complete_test_mode(
+                audio_source,
+                conversation_state,
+                style,
+                current_stage=previous_stage,
+                next_stage=plan.stage,
+            ):
+                conversation_state.history.append({"role": "user", "content": f"[{speaker_label}]: {transcript}"})
+                return
+            transition_to_stage(conversation_state.interview_state, plan.stage)
+            write_interview_runtime_state(
+                conversation_state,
+                next_stage=(
+                    plan.stage
+                    if previous_stage != plan.stage
+                    else default_upcoming_stage(plan.stage, conversation_state.test_mode)
+                ),
+            )
+            if (
+                previous_stage != conversation_state.interview_state.stage
+                and conversation_state.transcript_logger
+            ):
+                conversation_state.transcript_logger.write(
+                    "System",
+                    f"Interview stage changed: {previous_stage} -> {conversation_state.interview_state.stage}",
+                )
+            if plan.target_topic:
+                conversation_state.interview_state.last_focus_area = plan.target_topic
 
-        orchestration_message = build_interview_orchestration_message(
-            config,
-            conversation_state.interview_state,
-            transcript,
-            plan,
-        )
+            orchestration_message = build_interview_orchestration_message(
+                config,
+                conversation_state.interview_state,
+                transcript,
+                plan,
+            )
+        else:
+            plan = None
+            orchestration_message = _observer_or_panel_guidance(
+                conversation_state,
+                speaker_label,
+                speaker_display_name,
+            )
+            conversation_state.latest_planner_objective = (
+                f"Acknowledge {speaker_display_name} briefly and return to the candidate."
+            )
+            conversation_state.latest_planner_reason = "Non-interviewee speaker preserved separately from candidate state."
         reply_messages = build_interview_reply_messages(
             conversation_state.history,
             transcript,
             style,
             orchestration_message,
+            speaker_label=speaker_label,
+            speaker_role=speaker_role,
+            panel_lines=panel_lines,
         )
         print(
             "🧭 Interview stage "
             f"{conversation_state.interview_state.stage} "
-            f"kind={plan.question_kind} "
+            f"kind={(plan.question_kind if plan else 'panel_follow_up')} "
             f"mandatory={len(conversation_state.interview_state.mandatory_questions_asked)}/"
             f"{len(config.mandatory_questions)}"
         )
@@ -1004,25 +1398,28 @@ async def flush_pending_candidate_transcript(
         #    Mute is lifted automatically when Submit is clicked (mute file is deleted).
         if (
             CODING_MUTED_PATH.exists()
+            and is_interviewee
             and not candidate_is_asking_for_clarification(transcript)
             and not looks_like_question(transcript)
         ):
-            conversation_state.history.append({"role": "user", "content": transcript})
+            conversation_state.history.append({"role": "user", "content": f"[{speaker_label}]: {transcript}"})
             return
 
         llm_started_at = time.perf_counter()
         reply = await asyncio.to_thread(ask_llm_with_history, reply_messages)
         llm_elapsed_ms = (time.perf_counter() - llm_started_at) * 1000
         print(f"⏱️ LLM completed in {llm_elapsed_ms:.0f}ms using {len(reply_messages)} messages")
-        conversation_state.history.append({"role": "user", "content": transcript})
+        conversation_state.history.append({"role": "user", "content": f"[{speaker_label}]: {transcript}"})
 
-        if plan.should_ask_question and plan.target_question:
+        if plan and plan.should_ask_question and plan.target_question:
             reply = enforce_interviewer_question_quality(reply, plan.target_question)
 
-        if candidate_wants_to_stop(transcript):
+        if is_interviewee and candidate_wants_to_stop(transcript):
             conversation_state.interview_state.candidate_wants_to_end = True
 
         if (
+            plan
+            and
             plan.should_ask_question
             and plan.target_question
             and plan.question_kind in {"mandatory", "probe", "follow_up", "coding", "closing"}
@@ -1034,7 +1431,7 @@ async def flush_pending_candidate_transcript(
                 tracking_id=plan.question_id,
             )
 
-        if plan.coding_should_start:
+        if plan and plan.coding_should_start:
             conversation_state.interview_state.coding_test_started = True
             conversation_state.interview_state.coding_prompt_delivered = True
             write_interview_runtime_state(
@@ -1160,7 +1557,7 @@ async def handle_audio_track(
             num_channels = frame.num_channels
 
         if energy >= config.vad_rms_threshold:
-            mark_candidate_activity(conversation_state)
+            mark_interviewee_activity_if_needed(conversation_state, participant_identity)
             if not speaking:
                 print(f"🎤 Detected speech from {participant_identity}")
             speaking = True
@@ -1251,9 +1648,10 @@ async def handle_audio_track(
 
 async def main() -> None:
     transcript_logger = ConversationLogger.create()
+    effective_room = MANIFEST_ROOM or read_session_livekit_room() or config.room_name
     print(
         f"🔌 Connecting technical interviewer pid={os.getpid()} to {config.livekit_url} "
-        f"room={config.room_name} identity={config.agent_identity}"
+        f"room={effective_room} identity={config.agent_identity}"
     )
     print(f"🧠 Using prompt file {config.prompt_path}")
     print(f"🤖 Using LLM model {config.llm_model}")
@@ -1290,6 +1688,8 @@ async def main() -> None:
         if participant_identity == config.agent_identity:
             return
         if participant_identity in conversation_state.greeted_participants:
+            return
+        if not _participant_drives_interview(conversation_state, participant_identity):
             return
         if audio_source is None or participant_identity not in room.remote_participants:
             return
@@ -1328,19 +1728,27 @@ async def main() -> None:
                     bootstrap_plan.target_question,
                 )
             else:
-                await deliver_agent_message(
-                    audio_source,
-                    conversation_state,
+                mark_question_asked(
+                    conversation_state.interview_state,
                     config.startup_greeting,
+                    config.mandatory_questions,
+                    tracking_id="opening:greeting",
                 )
+                await deliver_agent_message(audio_source, conversation_state, config.startup_greeting)
         mark_candidate_activity(conversation_state)
 
     @room.on("participant_connected")
     def on_participant_connected(participant):
         print(f"👤 Participant connected: {participant.identity}")
+        if participant.metadata:
+            conversation_state.participants[participant.identity] = _participant_meta_from_rtc(participant.metadata)
         if participant.identity != config.agent_identity:
-            mark_candidate_activity(conversation_state)
-            if conversation_state.candidate_connection_interrupted:
+            if _participant_drives_interview(conversation_state, participant.identity):
+                mark_candidate_activity(conversation_state)
+            if conversation_state.candidate_connection_interrupted and _participant_drives_interview(
+                conversation_state,
+                participant.identity,
+            ):
                 asyncio.create_task(
                     resume_after_reconnect_if_needed(
                         room,
@@ -1357,6 +1765,15 @@ async def main() -> None:
             return
         if track.kind != rtc.TrackKind.KIND_AUDIO:
             return
+        if (
+            _participant_kind_from_rtc(getattr(participant, "metadata", "") or "") == "observer"
+            and _room_has_interviewee_remote(room)
+        ):
+            print(
+                f"ℹ️ Skipping observer microphone for interview STT while interviewee is present: "
+                f"{participant.identity}"
+            )
+            return
         task_key = participant.identity
         if task_key in active_tasks:
             return
@@ -1370,17 +1787,25 @@ async def main() -> None:
         if task:
             task.cancel()
 
+    @room.on("participant_metadata_changed")
+    def on_participant_metadata_changed(participant, _):
+        if participant.metadata:
+            conversation_state.participants[participant.identity] = _participant_meta_from_rtc(participant.metadata)
+
     @room.on("participant_disconnected")
     def on_participant_disconnected(participant):
         if participant.identity == config.agent_identity:
             return
         print(f"👋 Participant disconnected: {participant.identity}")
-        conversation_state.candidate_connection_interrupted = True
-        conversation_state.last_candidate_disconnect_at = time.time()
+        was_interviewee = _participant_drives_interview(conversation_state, participant.identity)
+        conversation_state.participants.pop(participant.identity, None)
+        if was_interviewee:
+            conversation_state.candidate_connection_interrupted = True
+            conversation_state.last_candidate_disconnect_at = time.time()
         if participant.identity in conversation_state.greeted_participants:
             conversation_state.greeted_participants.remove(participant.identity)
 
-    token = create_agent_token()
+    token = create_agent_token(effective_room)
     await room.connect(config.livekit_url, token)
     print("✅ Technical interviewer joined room")
 
@@ -1404,7 +1829,14 @@ async def main() -> None:
         ),
     )
 
+    conversation_state.participants[config.agent_identity] = {
+        "participant_kind": "agent",
+        "role": "interviewer",
+        "label": os.getenv("INTERVIEW_AGENT_DISPLAY_NAME", "").strip() or "Alex",
+    }
     for participant in room.remote_participants.values():
+        if participant.metadata:
+            conversation_state.participants[participant.identity] = _participant_meta_from_rtc(participant.metadata)
         if participant.identity != config.agent_identity:
             asyncio.create_task(greet_participant_if_needed(participant.identity))
 

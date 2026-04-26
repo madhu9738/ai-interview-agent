@@ -568,15 +568,27 @@ def _has_pending_mandatory(interview_state: InterviewState, mandatory_questions:
     return bool(next_mandatory_question(interview_state, mandatory_questions))
 
 
-def _coding_candidate_completed(config, interview_state: InterviewState, transcript: str) -> bool:
+def _coding_candidate_completed(
+    config,
+    interview_state: InterviewState,
+    transcript: str,
+    *,
+    coding_evaluation_path=None,
+) -> bool:
     normalized = transcript.strip().lower()
     if any(phrase in normalized for phrase in CODING_COMPLETION_PATTERNS):
         return True
 
     # Auto-detect Submit click: only count the file if it was written AFTER the session started
     from pathlib import Path
-    root_dir = Path(__file__).resolve().parents[2]
-    eval_path = root_dir / "runtime" / f"{config.interview_type}_coding_evaluation.json"
+
+    if coding_evaluation_path is not None:
+        eval_path = Path(coding_evaluation_path)
+    elif config is not None:
+        root_dir = Path(__file__).resolve().parents[2]
+        eval_path = root_dir / "runtime" / f"{config.interview_type}_coding_evaluation.json"
+    else:
+        eval_path = Path()
     if eval_path.exists():
         file_mtime = eval_path.stat().st_mtime
         # Only treat as a new submission if file is newer than the interview start time
@@ -589,12 +601,26 @@ def _coding_candidate_completed(config, interview_state: InterviewState, transcr
     )
 
 
-def update_interview_state(
-    config,
-    interview_state: InterviewState,
-    transcript: str,
-    mandatory_questions: list[str],
-) -> None:
+def update_interview_state(*args, coding_evaluation_path=None) -> None:
+    if not args:
+        raise TypeError("update_interview_state() missing required arguments")
+
+    if isinstance(args[0], InterviewState):
+        config = None
+        try:
+            interview_state, transcript, mandatory_questions = args
+        except ValueError as exc:
+            raise TypeError(
+                "update_interview_state() expected (interview_state, transcript, mandatory_questions)"
+            ) from exc
+    else:
+        try:
+            config, interview_state, transcript, mandatory_questions = args
+        except ValueError as exc:
+            raise TypeError(
+                "update_interview_state() expected (config, interview_state, transcript, mandatory_questions)"
+            ) from exc
+
     interview_state.candidate_turns += 1
     interview_state.stage_turns += 1
     interview_state.answer_signal = assess_answer_signal(transcript)
@@ -633,7 +659,12 @@ def update_interview_state(
 
     if interview_state.stage in {STAGE_CODING_INTRO, STAGE_CODING_ACTIVE} and interview_state.coding_test_started:
         interview_state.coding_turns += 1
-        if _coding_candidate_completed(config, interview_state, transcript):
+        if _coding_candidate_completed(
+            config,
+            interview_state,
+            transcript,
+            coding_evaluation_path=coding_evaluation_path,
+        ):
             interview_state.coding_test_completed = True
 
 
@@ -782,6 +813,29 @@ def choose_next_interview_plan(config, interview_state: InterviewState, transcri
     derailment_type = classify_interview_derailment(transcript)
     elapsed = interview_state.elapsed_minutes()
     coding_voice_summary = summarize_coding_prompt_for_voice(config.coding_test_text or "")
+
+    # Opening guard: after the greeting, always deliver the opening setup (expectations + structure)
+    # before reacting to "shallow" greeting replies like "I'm good."
+    if (
+        interview_state.stage == STAGE_OPENING
+        and "opening:greeting" in interview_state.asked_questions
+        and "opening:setup" not in interview_state.asked_questions
+    ):
+        return InterviewPlan(
+            stage=STAGE_OPENING,
+            question_kind=QUESTION_KIND_FOLLOW_UP,
+            objective="set expectations calmly and establish a trustworthy, human interview tone",
+            target_question="Before we dive in, do you have any questions for me?",
+            question_id="opening:setup",
+            should_ask_question=True,
+            notes=[
+                "Keep this warm, mature, and human. No hype language.",
+                "If the candidate asked how you are, reciprocate briefly; otherwise skip it.",
+                "Give a short proctoring heads-up (camera on, avoid app switching) without sounding accusatory.",
+                "Set the structure and time expectation briefly (about 30 minutes; technical discussion then coding).",
+                "End with exactly one clear question: 'Do you have any questions for me?'",
+            ],
+        )
 
     if candidate_wants_to_stop(transcript) and derailment_type == "stage_reorder_request":
         redirect_question = redirect_question_for_current_thread(interview_state)
@@ -964,7 +1018,13 @@ def choose_next_interview_plan(config, interview_state: InterviewState, transcri
             ],
         )
 
-    if interview_state.consecutive_irrelevant_answers == 2 and interview_state.last_question_text:
+    # During the opening, we want a predictable hand-off into the background round.
+    # Avoid triggering "credibility rescue" follow-ups off the opening setup question.
+    if (
+        interview_state.stage != STAGE_OPENING
+        and interview_state.consecutive_irrelevant_answers == 2
+        and interview_state.last_question_text
+    ):
         return InterviewPlan(
             stage=interview_state.stage,
             question_kind=QUESTION_KIND_FOLLOW_UP,
@@ -978,7 +1038,11 @@ def choose_next_interview_plan(config, interview_state: InterviewState, transcri
             ],
         )
 
-    if interview_state.answer_signal in {"minimal", "shallow", "unclear"} and interview_state.last_question_text:
+    if (
+        interview_state.stage != STAGE_OPENING
+        and interview_state.answer_signal in {"minimal", "shallow", "unclear"}
+        and interview_state.last_question_text
+    ):
         if interview_state.consecutive_low_signal_answers >= 3 or interview_state.consecutive_irrelevant_answers >= 3:
             pass
         else:
@@ -1024,7 +1088,7 @@ def choose_next_interview_plan(config, interview_state: InterviewState, transcri
             stage=STAGE_BACKGROUND,
             question_kind=QUESTION_KIND_PROBE,
             objective="move from opening into experience background with one clear question",
-            target_question="Good to hear that background. Could you walk me through the backend work you've been doing most recently?",
+            target_question="Sounds good. To start, could you give me a quick overview of your current role and the backend work you've been doing most recently?",
             question_id="background:recent_backend_work",
             notes=["Use the candidate's introduction as context and move into recent experience."],
         )
@@ -1318,6 +1382,9 @@ def build_interview_orchestration_message(
         guidance.append("- The candidate may need to end soon; wrap up professionally.")
     if plan.coding_should_start:
         guidance.append("- Introduce the coding round naturally; do not read the whole exercise aloud.")
+    if plan.question_id == "opening:setup":
+        guidance.append("- Include: proctoring heads-up (camera on, avoid switching apps), expected duration (~30 minutes), structure (technical discussion then coding).")
+        guidance.append("- End with exactly: Do you have any questions for me?")
     if plan.notes:
         guidance.append(f"- Planner note: {plan.notes[0]}")
 
